@@ -1,5 +1,7 @@
 # Handplay
 
+[![CI](https://github.com/kulkarnishub377/handplay/actions/workflows/ci.yml/badge.svg)](https://github.com/kulkarnishub377/handplay/actions/workflows/ci.yml)
+
 Twelve games and tools you play with your hands, face and body through a webcam. Python runs four AI models with OpenCV and MediaPipe; the browser draws everything in plain HTML, CSS and JavaScript.
 
 ![The menu](docs/menu.png)
@@ -7,6 +9,11 @@ Twelve games and tools you play with your hands, face and body through a webcam.
 ## Start
 
 You need Python 3.11 or 3.12, a webcam, and Chrome or Edge.
+
+```
+git clone https://github.com/kulkarnishub377/handplay.git
+cd handplay
+```
 
 **Windows:** double-click `start.bat`. The first run installs the libraries into a local `.venv` folder.
 
