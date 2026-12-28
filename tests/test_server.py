@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from backend.demo import make_hand
-from backend.pipeline import HandIdentity
+from backend.pipeline import HandIdentity, HandSearch, Pipeline, without_doubles
 from backend.scores import ScoreStore
 from backend.server import create_app
 
@@ -87,25 +87,69 @@ def test_hands_keep_their_id_when_order_changes():
     assert [h[0] for h in second] == [2, 1]
 
 
-def test_several_trackers_publish_in_order():
-    import threading
+def test_a_hand_keeps_its_side_when_the_model_mixes_it_up_once():
+    ids, hand = HandIdentity(), make_hand((1, 1, 1, 1, 1)) * 0.1 + [0.5, 0.5, 0]
+    sides = [ids.assign([(label, hand, hand)], i / 30)[0][1]
+             for i, label in enumerate(["Right"] * 5 + ["Left"] + ["Right"] * 3)]
+    assert sides == ["Right"] * 9
 
-    from backend.pipeline import Pipeline
 
+def test_crossing_hands_keep_their_ids():
+    ids, hand = HandIdentity(), make_hand((1, 1, 1, 1, 1)) * 0.1
+    for i in range(16):     # they pass each other in the middle of the picture
+        a, b = hand + [0.2 + i * 0.04, 0.5, 0], hand + [0.8 - i * 0.04, 0.52, 0]
+        out = {h[0]: h[1] for h in ids.assign([("Left", a, a), ("Right", b, b)][::1 if i % 2 else -1], i / 30)}
+        if i == 0:
+            first = out
+        assert out == first
+
+
+def test_changing_the_model_never_makes_a_hand_blink():
+    hand = ("Right", make_hand((1, 1, 1, 1, 1)), None)
+    far = ("Left", make_hand((1, 1, 1, 1, 1)) + 5, None)
+    calls, single_sees = [], [True]
+    seen = [hand, far]
+
+    def single(image, t):
+        calls.append(1)
+        return [hand] if single_sees[0] else []
+
+    def double(image, t):
+        calls.append(2)
+        return list(seen)
+
+    search = HandSearch(single, double)
+    assert len(search(None, 0.0)) == 2
+    seen.remove(far)                                    # one hand leaves
+    assert [len(search(None, i / 30)) for i in range(1, 60)] == [1] * 59
+    assert calls[:25] == [2] * 25 and 1 in calls[35:]   # both are looked for a while longer
+    single_sees[0] = False                              # an old position makes the model miss
+    assert all(len(search(None, 2 + i / 30)) == 1 for i in range(8))
+    single_sees[0] = True
+    seen.append(far)                                    # and a second hand is noticed soon
+    assert 2 in [len(search(None, 3 + i / 30)) for i in range(4)]
+
+
+def test_one_hand_reported_twice_counts_once():
+    hand = make_hand((1, 1, 1, 1, 1))
+    pair = [("Right", hand, None), ("Left", hand + 0.02, None), ("Left", hand + 4, None)]
+    assert [h[0] for h in without_doubles(pair)] == ["Right", "Left"]
+
+
+def test_a_slow_model_skips_frames_and_keeps_the_order():
     pipeline, seen = Pipeline(demo=True), []
-    pipeline.threads += [threading.Thread(target=pipeline._track, daemon=True) for _ in range(2)]
     plain = pipeline._make_detector
 
     def uneven():
-        detect, slow = plain(), len(seen) % 2 == 0
-        return lambda frame, t: (time.sleep(0.03 + 0.03 * slow * (int(t * 50) % 2)), detect(frame, t))[1]
+        detect = plain()
+        return lambda frame, t: (time.sleep(0.03 + 0.03 * (int(t * 50) % 2)), detect(frame, t))[1]
 
     pipeline._make_detector = uneven
     pipeline.start()
     pipeline.subscribe(lambda p: seen.append(json.loads(p[4:4 + struct.unpack("<I", p[:4])[0]])))
     time.sleep(1.2)
     pipeline.stop()
-    order = [head["seq"] for head in seen]
+    order = [head["seq"] for head in seen if "seq" in head]
     assert len(order) > 10 and order == sorted(set(order))
 
 

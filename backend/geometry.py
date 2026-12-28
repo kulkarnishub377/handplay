@@ -135,7 +135,7 @@ def analyze(image_pts: np.ndarray, world_pts: np.ndarray, label: str) -> dict:
 class OneEuro:
     """One Euro filter: steady when the hand is still, responsive when it is fast."""
 
-    def __init__(self, min_cutoff: float = 1.8, beta: float = 6.0):
+    def __init__(self, min_cutoff: float = 2.0, beta: float = 9.0):
         self.min_cutoff, self.beta = min_cutoff, beta
         self.x = self.dx = self.t = None
 
@@ -145,7 +145,7 @@ class OneEuro:
             return x
         dt = max(t - self.t, 1e-3)
         alpha = lambda cutoff: 1.0 / (1.0 + 1.0 / (2 * math.pi * cutoff * dt))
-        a = alpha(1.0)
+        a = alpha(4.0)      # high enough to notice at once that a hand starts to move
         self.dx = a * (x - self.x) / dt + (1 - a) * self.dx
         a = alpha(self.min_cutoff + self.beta * np.abs(self.dx))
         self.x = a * x + (1 - a) * self.x

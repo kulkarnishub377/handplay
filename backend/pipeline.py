@@ -1,12 +1,14 @@
 """The background workers. All of these run at once, off the web server's thread:
 
   capture thread   - reads the webcam and always keeps only the newest frame
-  tracking threads - each takes the next new frame, finds hands and works out angles
+  tracking thread  - finds the hands in the newest frame
   encoder threads  - compress the same frame to JPEG while tracking runs
   model threads    - face, body and person cut-out, one each, when a game needs them
+  finishing thread - joins the results of a frame, works out angles and sends them
 
-Tracking one frame takes longer than the gap between frames, so several trackers
-share the work. Results are published in order. Until the model has loaded, the
+Only one thread follows the hands. The model looks for a hand near the place where it
+was in the frame before, so it has to see every frame: sharing the frames between
+several trackers makes a fast hand jump or disappear. Until the model has loaded, the
 capture thread sends plain video so the page is never blank.
 """
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
 import struct
 import sys
 import threading
@@ -37,7 +40,9 @@ log = logging.getLogger("handplay")
 MODEL = Path(__file__).resolve().parent.parent / "models" / "hand_landmarker.task"
 TRACK_WIDTH = 1280   # the model looks at small crops, so more pixels only cost time
 JPEG_QUALITY = 90
-SECOND_HAND_EVERY = 5
+LOOK_EVERY = 4        # with one hand in view, look for a second one in every 4th frame
+PAIR_HOLD = 1.0       # seconds to keep looking for both hands after one of them was lost
+IN_FLIGHT = 2         # frames being worked on at once; more would only add delay
 RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080), "4k": (3840, 2160)}
 WARM_SECONDS = 25     # how long the camera waits for the first page before closing
 SWAP = {"Left": "Right", "Right": "Left"}
@@ -47,28 +52,86 @@ def encode(frame: np.ndarray) -> bytes:
     return cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])[1].tobytes()
 
 
+def without_doubles(hands: list[tuple]) -> list[tuple]:
+    """The model sometimes reports one hand twice, almost on top of itself."""
+    keep = []
+    for hand in hands:
+        points = hand[1][:, :2]
+        size = np.linalg.norm(points[9] - points[0])
+        if all(np.linalg.norm(points - k[1][:, :2], axis=1).mean() > size * 0.3 for k in keep):
+            keep.append(hand)
+    return keep
+
+
+class HandSearch:
+    """Chooses the model for each frame.
+
+    The two-hand model searches the whole picture again whenever it sees fewer than two
+    hands, which doubles the work. So one hand is followed by the one-hand model, and the
+    two-hand model takes a look every few frames. If the one-hand model loses its hand, the
+    other one checks the same frame, so changing between them never makes a hand blink.
+    """
+
+    def __init__(self, single: Callable, double: Callable):
+        self.single, self.double = single, double
+        self.count = self.looks = 0
+        self.pair_until = 0.0
+
+    def __call__(self, image, t: float) -> list[tuple]:
+        self.looks += 1
+        if self.count == 1 and t >= self.pair_until and self.looks % LOOK_EVERY:
+            hands = self.single(image, t)
+            if hands:
+                return hands
+        hands = without_doubles(self.double(image, t))
+        self.count = len(hands)
+        if self.count > 1:
+            self.pair_until = t + PAIR_HOLD
+        return hands
+
+
 class HandIdentity:
-    """Keeps a stable id and its own smoothing filter for each hand between frames."""
+    """Keeps a stable id, side and smoothing filter for each hand between frames."""
+    FORGET = 0.6    # seconds
+    REACH = 0.3     # the furthest a hand moves between two frames, in picture widths
 
     def __init__(self):
         self.known: dict[int, dict] = {}
         self.next_id = 1
 
+    def _match(self, hands, t: float) -> dict[int, int]:
+        """Pairs the hands with the known ones, the closest pair first."""
+        pairs = []
+        for key, old in self.known.items():
+            expected = old["wrist"] + old["speed"] * min(t - old["t"], 0.1)
+            for i, (label, image, _) in enumerate(hands):
+                gap = float(np.linalg.norm(image[0, :2] - expected))
+                if gap <= self.REACH:
+                    pairs.append((gap + 0.1 * ((label == "Right") != (old["side"] > 0)), key, i))
+        found: dict[int, int] = {}
+        for _, key, i in sorted(pairs):
+            if i not in found and key not in found.values():
+                found[i] = key
+        return found
+
     def assign(self, hands: list[tuple[str, np.ndarray, np.ndarray]], t: float):
-        self.known = {k: v for k, v in self.known.items() if t - v["t"] < 0.4}
-        free, out = dict(self.known), []
-        for label, image, world in hands:
-            wrist = image[0, :2]
-            best = min(free, key=lambda k: np.linalg.norm(free[k]["wrist"] - wrist), default=None)
-            if best is None or np.linalg.norm(free[best]["wrist"] - wrist) > 0.3:
-                best = self.next_id
+        self.known = {k: v for k, v in self.known.items() if t - v["t"] < self.FORGET}
+        found, out = self._match(hands, t), []
+        for i, (label, image, world) in enumerate(hands):
+            wrist, key = image[0, :2].copy(), found.get(i)
+            if key is None:
+                key = self.next_id
                 self.next_id += 1
-                self.known[best] = {"image": OneEuro(), "world": OneEuro(1.5, 20.0)}
-            else:
-                free.pop(best)
-            entry = self.known[best]
-            entry.update(wrist=wrist.copy(), t=t)
-            out.append((best, label, entry["image"](image, t), entry["world"](world, t)))
+                self.known[key] = {"image": OneEuro(), "world": OneEuro(1.5, 20.0),
+                                   "wrist": wrist, "speed": np.zeros(2), "side": 0.0, "t": t}
+            entry = self.known[key]
+            if t > entry["t"]:
+                entry["speed"] = (entry["speed"] + (wrist - entry["wrist"]) / (t - entry["t"])) / 2
+            # The model mixes up left and right for a frame now and then, so the hand's history decides.
+            entry["side"] = entry["side"] * 0.9 + (1 if label == "Right" else -1)
+            entry.update(wrist=wrist, t=t)
+            out.append((key, "Right" if entry["side"] > 0 else "Left",
+                        entry["image"](image, t), entry["world"](world, t)))
         return out
 
 
@@ -89,15 +152,12 @@ class Pipeline:
         self.identity, self.published = HandIdentity(), 0
         self.last_t, self.fps = 0.0, 0.0
         self.taken = 0                          # newest frame a tracker took; guarded by frame_ready
-        self.hands_seen = self.looks = 0        # hints only, so trackers may race on them
-        cores = os.cpu_count() or 2
-        trackers = 1 if demo or cores < 4 else 2 if cores < 8 else 3
+        self.room = threading.Semaphore(IN_FLIGHT)
+        self.results: queue.Queue[tuple] = queue.Queue()
         self.encoder = ThreadPoolExecutor(2, thread_name_prefix="encoder")
-        self.threads = [
-            threading.Thread(target=self._guard, args=(self._capture,), name="capture", daemon=True),
-            *(threading.Thread(target=self._guard, args=(self._track,), name=f"tracking-{n + 1}", daemon=True)
-              for n in range(trackers)),
-        ]
+        self.threads = [threading.Thread(target=self._guard, args=(work,), name=name, daemon=True)
+                        for name, work in (("capture", self._capture), ("tracking", self._track),
+                                           ("finishing", self._finish))]
 
     # -- lifecycle ---------------------------------------------------------
     def start(self):
@@ -219,7 +279,8 @@ class Pipeline:
             finally:
                 if cap is not None:
                     cap.release()
-                self.frame = None
+                with self.frame_ready:
+                    self.frame = None
 
     # -- tracking thread ---------------------------------------------------
     def _make_detector(self):
@@ -232,32 +293,34 @@ class Pipeline:
             base_options=tasks.BaseOptions(model_asset_buffer=data),
             running_mode=vision.RunningMode.VIDEO,
             num_hands=hands,
-            min_hand_detection_confidence=0.45,
-            min_hand_presence_confidence=0.45,
-            min_tracking_confidence=0.45,
+            min_hand_detection_confidence=0.5,
+            min_hand_presence_confidence=0.4,   # lower, so a blurred fast hand is kept
+            min_tracking_confidence=0.4,
         ))
-        # A two-hand tracker searches the whole picture again whenever it sees fewer than two,
-        # which doubles the work. So one hand is followed by a one-hand tracker, and the full
-        # one looks for a second hand every few frames.
-        single, double = make(1), make(2)
         to_array = lambda marks: np.array([(m.x, m.y, m.z) for m in marks], dtype=float)
+
+        def reader(model):
+            stamp = -1
+
+            def read(image, t):
+                nonlocal stamp
+                stamp = max(stamp + 1, int(t * 1000))   # the model insists on rising times
+                r = model.detect_for_video(image, stamp)
+                # Frames are mirrored like a selfie, which makes the model swap left and right.
+                return [(SWAP[side[0].category_name], to_array(marks), to_array(world))
+                        for side, marks, world in
+                        zip(r.handedness, r.hand_landmarks, r.hand_world_landmarks)]
+            return read
+
+        search = HandSearch(reader(make(1)), reader(make(2)))
 
         def detect(frame, t):
             h, w = frame.shape[:2]
             if w > TRACK_WIDTH:
                 frame = cv2.resize(frame, (TRACK_WIDTH, round(h * TRACK_WIDTH / w)),
                                    interpolation=cv2.INTER_AREA)
-            image = mp.Image(image_format=mp.ImageFormat.SRGB,
-                             data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            self.looks += 1
-            both = self.hands_seen >= 2 or self.looks % SECOND_HAND_EVERY == 0
-            r = (double if both else single).detect_for_video(image, int(t * 1000))
-            if both or not r.hand_landmarks:
-                self.hands_seen = len(r.hand_landmarks)
-            # Frames are mirrored like a selfie, which makes the model swap left and right.
-            return [(SWAP[side[0].category_name], to_array(marks), to_array(world))
-                    for side, marks, world in
-                    zip(r.handedness, r.hand_landmarks, r.hand_world_landmarks)]
+            return search(mp.Image(image_format=mp.ImageFormat.SRGB,
+                                   data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)), t)
 
         return detect
 
@@ -269,12 +332,15 @@ class Pipeline:
         if first and not self.demo:
             self.extras.load()   # in their own threads, so games that need them open at once
         while not self.stopping.is_set():
-            with self.frame_ready:
+            if not self.room.acquire(timeout=0.2):
+                continue
+            with self.frame_ready:      # only now, so it is the newest frame there is
                 self.frame_ready.wait_for(
                     lambda: self.stopping.is_set() or (self.frame and self.frame[0] > self.taken),
                     timeout=1)
                 current = self.frame
                 if self.stopping.is_set() or current is None or current[0] <= self.taken:
+                    self.room.release()
                     continue
                 self.taken = current[0]
                 seq, t, frame = current
@@ -283,15 +349,28 @@ class Pipeline:
             began = time.perf_counter()
             found = detect(frame, t)
             took = (time.perf_counter() - began) * 1000
-            picture = jpeg.result()
-            more = {name: job.result() for name, job in extras.items()}
-            with self.publish_lock:
-                if seq <= self.published:   # a newer frame overtook this one
-                    continue
-                self.published = seq
-                hands = [{"id": key, **analyze(image, world, label)}
-                         for key, label, image, world in self.identity.assign(found, t)]
-                self._send_frame(seq, t, frame, picture, hands, took, more)
+            self.results.put((seq, t, frame, jpeg, extras, found, took))
+
+    # -- finishing thread --------------------------------------------------
+    def _finish(self):
+        """Waits for the picture and the extra models, so the tracker never has to."""
+        while not self.stopping.is_set():
+            try:
+                seq, t, frame, jpeg, extras, found, took = self.results.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                picture = jpeg.result()
+                more = {name: job.result() for name, job in extras.items()}
+                with self.publish_lock:
+                    if seq <= self.published:   # a newer frame overtook this one
+                        continue
+                    self.published = seq
+                    hands = [{"id": key, **analyze(image, world, label)}
+                             for key, label, image, world in self.identity.assign(found, t)]
+                    self._send_frame(seq, t, frame, picture, hands, took, more)
+            finally:
+                self.room.release()
 
     def _send_frame(self, seq, t, frame, picture, hands, took, more=None):
         if self.last_t:
@@ -300,6 +379,6 @@ class Pipeline:
         self.status, self.message = "ok", ""
         more = more or {}
         h, w = frame.shape[:2]
-        self._publish({"seq": seq, "w": w, "h": h, "fps": round(self.fps, 1), "ms": round(took, 1),
+        self._publish({"seq": seq, "t": round(t, 4), "w": w, "h": h, "fps": round(self.fps, 1), "ms": round(took, 1),
                        "demo": self.demo, "tracking": self.ready.is_set(), "hands": hands, "face": more.get("face"), "pose": more.get("pose"),
                        "problem": self.extras.problem()}, picture, more.get("person") or b"")
