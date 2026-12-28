@@ -40,6 +40,7 @@ def test_face_result_reads_direction_and_expressions():
     face = face_result(points, {"jawOpen": 0.8, "mouthSmileLeft": 1.0})
     assert face["yaw"] == 0.5 and face["jaw"] == 0.8 and face["smile"] == 0.5
     assert len(face["oval"]) == 36
+    assert len(face["mesh"]) == 478 * 3 and face["mesh"][1 * 3] == round(points[1, 0] * 8192)
 
 
 def test_one_face_reported_twice_counts_once():

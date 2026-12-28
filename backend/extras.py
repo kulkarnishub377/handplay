@@ -23,8 +23,9 @@ NAMES = ("face", "pose", "person")
 FILES = {"face": "face_landmarker.task", "pose": "pose_landmarker_full.task",
          "person": "selfie_segmenter.tflite"}
 MASK_WIDTH = 480
+MESH_SCALE = 8192
 
-# Points of the 478-point face mesh that the masks are drawn from.
+# Points of the 478-point face mesh that the games use by name.
 FACE_POINTS = {
     "oval": (10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,
              152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109),
@@ -45,6 +46,8 @@ def face_result(points: np.ndarray, scores: dict[str, float]) -> dict:
     width = max(right[0] - left[0], 1e-6)
     # -1 looking to the left of the screen, 0 straight ahead, 1 to the right
     out["yaw"] = round(float(np.clip((nose[0] - left[0]) / width * 2 - 1, -1, 1)), 3)
+    # The whole mesh for the 3D masks: whole numbers are much shorter to send than decimals.
+    out["mesh"] = np.round(points * MESH_SCALE).astype(int).ravel().tolist()
     for name, parts in EXPRESSIONS.items():
         out[name] = round(sum(scores.get(p, 0.0) for p in parts) / len(parts), 3)
     return out

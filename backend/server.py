@@ -48,9 +48,11 @@ def create_app(camera: int = 0, demo: bool = False, resolution: str = "1080p",
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
 
     @app.middleware("http")
-    async def no_cache(request, call_next):
+    async def caching(request, call_next):
         response = await call_next(request)
-        response.headers["Cache-Control"] = "no-cache"
+        # Models and pictures hardly ever change: the browser may use its copy at once and check later.
+        keep = response.status_code in (200, 304) and request.url.path.startswith(("/assets/", "/vendor/", "/fonts/"))
+        response.headers["Cache-Control"] = "max-age=600, stale-while-revalidate=2592000" if keep else "no-cache"
         return response
 
     @app.get("/api/scores")
