@@ -1,114 +1,130 @@
-import { C, TAU, rand, pick, clamp, calm, disc, glow, bolt, drawHand } from '../fx.js';
+import { C, clamp as lim } from '../fx.js';
 import { TIPS, dist } from '../hands.js';
+import { T, TAU, rand, pick, clamp, ease, hdr, own, halo, additive, shader, Sparks, Book, Bolts, Bits, Ribbon, trailMaterial, petalGeometry, personDepth } from '../gl/kit.js';
+import { face3d } from './masks.js';
 
 const JP = 'Dela, "Yu Gothic UI", "Yu Gothic", Meiryo, "Hiragino Sans", "Noto Sans CJK JP", sans-serif';
-const BLUE = '#49b8ff', FIRE = ['#ff5a2a', '#ff9a2e', '#ffd75a'], PETAL = ['#ffb7cd', '#ff9fb8', '#ffe0e8'];
+const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z), UP = V(0, 1, 0);
+const BLUE = '#3aa0ff', GOLD = '#ffb640', FIRE = '#ff7a24', ICE = '#9fdcff', VOID = '#9a4dff';
+export const POWERS = [['Fist, then open', 'energy beam'], ['Open hand', 'spell circle'], ['Two fingers', 'lightning'], ['Rock sign', 'fire'], ['Three fingers', 'ice'], ['OK sign', 'wind sphere'], ['Finger gun', 'spirit shots'], ['One finger', 'light trail'], ['Call sign', 'thunder strike'], ['Thumb down', 'black hole'], ['Thumb up', 'petal storm'], ['Two open hands close', 'giant sphere'], ['Two fists', 'full power aura'], ['Open mouth', 'dragon breath']];
+
+const flat = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }';
+const beamMaterial = color => additive(shader({ side: T.DoubleSide, uniforms: { t: { value: 0 }, k: { value: 0 }, long: { value: 1 }, color: { value: hdr(color, 2.6) } }, vertexShader: flat,
+  fragmentShader: `varying vec2 vUv; uniform float t, k, long; uniform vec3 color; void main() { float y = abs(vUv.y - .5) * 2., x = vUv.x * long; float w = .34 + .07 * sin(t * 31. + x * 2.) + .12 * (fbm(vec3(x * 1.1 - t * 14., vUv.y * 3., t * 2.)) - .5); w *= mix(.35, 1., smoothstep(0., .9, x));
+    float core = smoothstep(w, w * .45, y), edge = pow(max(1. - y, 0.), 2.); float arcs = pow(1. - abs(fbm(vec3(x * 1.6 - t * 18., vUv.y * 5., t * 3.)) * 2. - 1.), 9.) * edge; float wisps = smoothstep(.45, .9, fbm(vec3(x * .7 - t * 9., vUv.y * 7., t))) * edge;
+    vec3 c = color * (edge * .5 + wisps * 1.7 + arcs * 3.) + mix(color * 2., vec3(9.), .75) * core; gl_FragColor = vec4(c, k); }` }));
+const sigilTexture = () => {   // the spell circle: rings, stars and writing, drawn once in high resolution
+  const c = document.createElement('canvas'); c.width = c.height = 1024; const g = c.getContext('2d'); g.translate(512, 512); g.strokeStyle = g.fillStyle = '#fff'; g.lineJoin = 'round';
+  const ring = (r, w) => { g.lineWidth = w; g.beginPath(); g.arc(0, 0, r, 0, TAU); g.stroke(); }, star = (n, step, r, w, turn = 0) => { g.lineWidth = w; g.beginPath(); for (let i = 0; i <= n; i++) { const a = turn + i * step / n * TAU - TAU / 4; g.lineTo(Math.cos(a) * r, Math.sin(a) * r); } g.closePath(); g.stroke(); };
+  ring(500, 7); ring(484, 2); ring(410, 3); ring(398, 6); ring(236, 4); ring(222, 1.5); ring(96, 5); ring(84, 1.5); star(6, 1, 398, 0); g.lineWidth = 4;
+  for (const t of [0, TAU / 6]) star(3, 1, 396, 4, t); star(8, 3, 222, 3); star(4, 1, 96, 3, TAU / 8);
+  g.font = '46px "Yu Gothic UI", "Yu Gothic", Meiryo, serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; const words = '天地玄黄宇宙洪荒日月盈昃辰宿列張寒来暑往秋収冬蔵'; for (let i = 0; i < 24; i++) { g.save(); g.rotate(i / 24 * TAU); g.translate(0, -447); g.fillText(words[i], 0, 0); g.restore(); }
+  for (let i = 0; i < 72; i++) { g.save(); g.rotate(i / 72 * TAU); g.lineWidth = i % 6 ? 2 : 6; g.beginPath(); g.moveTo(0, -398); g.lineTo(0, i % 6 ? -384 : -366); g.stroke(); g.restore(); } for (let i = 0; i < 6; i++) { g.save(); g.rotate(i / 6 * TAU); g.lineWidth = 4; g.beginPath(); g.arc(0, -316, 40, 0, TAU); g.stroke(); g.font = '44px "Yu Gothic UI", serif'; g.fillText('火水木金土風'[i], 0, -314); g.restore(); }
+  const t = new T.CanvasTexture(c); t.anisotropy = 8; return t;
+};
+const orbMaterial = (color, wind) => additive(shader({ uniforms: { t: { value: 0 }, k: { value: 0 }, color: { value: hdr(color, 2.2) }, wind: { value: wind ? 1 : 0 } }, vertexShader: 'varying vec3 n, p; void main() { n = normalize(normalMatrix * normal); p = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+  fragmentShader: `varying vec3 n, p; uniform float t, k, wind; uniform vec3 color; vec3 spin(vec3 q, float a) { float c = cos(a), s = sin(a); return vec3(q.x * c - q.z * s, q.y, q.x * s + q.z * c); }
+    void main() { float f = clamp(n.z, 0., 1.), rim = pow(1. - f, 2.2); vec3 q = spin(p, t * 7. + p.y * 5.), r = spin(p.yxz, -t * 9. + p.x * 4.); float a = pow(1. - abs(fbm(q * vec3(3., 9., 3.)) * 2. - 1.), 7.), b = pow(1. - abs(fbm(r * vec3(2.5, 8., 2.5) + 4.) * 2. - 1.), 7.);
+    float core = pow(f, mix(3., 7., wind)); vec3 c = color * (rim * .9 + (a + b) * 2.4 + .12) + vec3(7.) * core * mix(1., .55, wind) + vec3(2.) * a * b; gl_FragColor = vec4(c, k * smoothstep(0., .25, f)); }` }));
+const holeMaterial = () => shader({ uniforms: { t: { value: 0 }, k: { value: 0 } }, vertexShader: flat, fragmentShader: `varying vec2 vUv; uniform float t, k; void main() { vec2 p = (vUv - .5) * 6.; float r = length(p), a = atan(p.y, p.x); float hole = smoothstep(1.06, .98, r); vec2 d = vec2(p.x, p.y * 3.4 + .1); float q = length(d), w = atan(d.y, d.x);
+    float disk = smoothstep(1.05, 1.35, q) * smoothstep(3., 1.5, q) * (.35 + 1.3 * fbm(vec3(cos(w + t * 2.5 - q) * q * 2., sin(w + t * 2.5 - q) * q * 2., q * 3. - t))); float front = step(p.y, 0.); float ring = exp(-pow((r - 1.13) * 11., 2.)) * 2.; float doppler = 1. + .75 * -p.x / 3.;
+    float light = disk * (front > .5 ? 1. : 1. - hole) * doppler + ring * (.6 + .4 * fbm(vec3(a * 4., t * 2., 1.))); vec3 c = mix(vec3(1., .32, .75), vec3(1., .85, .6), smoothstep(.5, 1.6, light)) * light * 4.5; float al = max(hole * (1. - disk * front * .6), 0.); gl_FragColor = vec4(c * k, al * k); }` }, { transparent: true, depthWrite: false, blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneMinusSrcAlphaFactor, blendSrcAlpha: T.OneFactor, blendDstAlpha: T.OneMinusSrcAlphaFactor });
+// Flames that climb the outline of the person.
+const auraMaterial = () => additive(shader({ uniforms: { map: { value: null }, t: { value: 0 }, k: { value: 0 }, color: { value: hdr(GOLD, 2) } }, vertexShader: 'varying vec2 vUv; void main() { vUv = vec2(uv.x, 1. - uv.y); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+  fragmentShader: `varying vec2 vUv; uniform sampler2D map; uniform float t, k; uniform vec3 color; void main() { float v = 0., me = texture2D(map, vUv).a; for (int i = 0; i < 14; i++) { float h = float(i) / 14.; vec2 w = vec2((fbm(vec3(vUv.x * 9., vUv.y * 5. + t * 3.4, t * .8 + h)) - .47) * .14 * h, .01 + .2 * h * h); v = max(v, texture2D(map, clamp(vUv + w, 0., 1.)).a * (1. - h) * (.55 + .9 * fbm(vec3(vUv.x * 16., vUv.y * 8. + t * 5., h * 2.)))); }
+    float o = v * (1. - me); vec3 c = color * o * 1.6 + vec3(6., 5., 3.) * pow(o, 4.) + color * me * .05; gl_FragColor = vec4(c, k); }` }));
 
 class Anime {
   constructor(env) {
-    this.env = env; this.state = new Map(); this.beams = []; this.words = []; this.t = 0; this.shake = 0; this.flash = 0; this.sphere = 0;
-    env.hint('Hold a fist to charge, then open your hand to fire');
+    Object.assign(this, { env, state: new Map(), beams: [], words: [], shots: [], shards: [], t: 0, ball: 0, aura: 0, used: new Set() }); const s = env.scene, { stage } = env; stage.u.light.value = 3; stage.u.vignette.value = .5; this.dim = .3;
+    this.sparks = new Sparks(s, 2200); this.fire = new Book(s, 'fire', 46); this.boom = new Book(s, 'boom', 10); this.smoke = new Book(s, 'puff', 20); this.bolts = new Bolts(s, 90); this.petals = new Bits(s, petalGeometry(), new T.MeshStandardMaterial({ side: T.DoubleSide, roughness: .65 }), 420);
+    const ice = this.ice = new T.MeshPhysicalMaterial({ color: '#d9f1ff', roughness: .06, metalness: .05, clearcoat: 1, transparent: true, opacity: .78, emissive: '#2f7fc0', emissiveIntensity: .35, flatShading: true, envMapIntensity: 2 }), gem = new T.CylinderGeometry(.02, .3, 1, 6, 3); gem.translate(0, .5, 0); { const p = gem.attributes.position; for (let i = 0; i < p.count; i++) if (p.getY(i) > .6 && p.getY(i) < .7) p.setXYZ(i, p.getX(i) * 1.9, p.getY(i), p.getZ(i) * 1.9); } this.gem = gem; own(new T.Mesh(gem, ice)); this.chips = new Bits(s, new T.OctahedronGeometry(1, 0), ice, 160);
+    this.sigilMap = sigilTexture(); this.person = personDepth(env); this.auraMesh = own(new T.Mesh(new T.PlaneGeometry(1, 1), auraMaterial())); this.auraMesh.renderOrder = 5; this.auraMesh.visible = false; s.add(this.person, this.auraMesh);
+    this.orb = own(new T.Mesh(new T.SphereGeometry(1, 48, 32), orbMaterial(BLUE))); this.orb.visible = false; this.orb.renderOrder = 16; this.orbHalo = halo(BLUE, 1, 2.4); this.orbHalo.visible = false; s.add(this.orb, this.orbHalo); this.lamp = new T.PointLight(0xffffff, 0, 30, 1.6); s.add(this.lamp); this.breath = 0;
   }
-  shout(s, x, y, color) { this.words.push({ s, x, y, color, age: 0, a: rand(-.2, .2) }); }
+  dir(hand, a, b) { const d = V(hand.pts[b].x - hand.pts[a].x, hand.pts[a].y - hand.pts[b].y, 0); return d.lengthSq() ? d.normalize() : UP.clone(); }
+  shout(s, x, y, color = '#fff') { const { w, h } = this.env; this.words.push({ s, x: lim(x, 190, w - 190), y: lim(y, 130, h - 60), color, age: 0, a: rand(-.16, .16) }); }
+  name(id, label) { this.used.add(id); this.env.hud({ Powers: `${this.used.size}/${POWERS.length}`, Now: label }); }
 
+  blast(p, color, power, book = true) {
+    const { stage, sfx } = this.env, q = stage.toScreen(p); stage.wave(q.x, q.y, power, .75); stage.shake(power); stage.flash(power * .5, color); this.sparks.burst(p, Math.round(170 * power), { speed: 15 * power, color: hdr(color, 6), drag: 2.4 }); sfx.boom();
+    if (book) this.boom.add({ x: p.x, y: p.y + .5, z: p.z - .4, w: 7 * power, h: 7 * power, time: 1.1, turn: rand(-.3, .3), tone: [.35, .33, .36], heat: color === BLUE ? [.35, .8, 2.2] : color === VOID ? [1.1, .5, 2] : [1.2, 1.1, 1] });
+  }
+  beam(from, dir, color, power, id) {
+    const m = own(new T.Mesh(new T.PlaneGeometry(1, 1).translate(.5, 0, 0), beamMaterial(color))); m.renderOrder = 17; this.env.scene.add(m); const ring = halo(color, 1, 4); this.env.scene.add(ring); this.beams.push({ m, ring, from: from.clone(), dir, color, power, id, age: 0, life: .8 + power * 1.1 });
+  }
+  enter(hand, s, was) {   // a sign was just made, or just let go
+    const { env } = this, p = env.stage.at(hand.palm.x, hand.palm.y, .3), z = hand.size / env.stage.unit, g = hand.gesture;
+    if (was === 'three' && s.ice?.length) { for (const m of s.ice) { const d = m.userData.d; this.shards.push({ m, v: d.clone().multiplyScalar(rand(16, 22)), age: 0 }); } s.ice = null; env.sfx.pop(); env.sfx.slice(); this.shout('氷刃', hand.palm.x, hand.palm.y - hand.size * 2, ICE); }
+    if (was === 'ok' && s.wind > .5) { this.blast(p, BLUE, .9, false); this.shout('風', hand.palm.x, hand.palm.y - hand.size * 2, ICE); } if (was === 'ok') s.wind = 0;
+    if (was === 'thumbs_down' && s.hole > .5) this.blast(p, VOID, 1.2); if (was === 'thumbs_down') s.hole = 0;
+    if (g === 'thumbs_up') { this.name('petals', 'petal storm'); this.shout('桜吹雪', hand.palm.x, hand.palm.y - hand.size * 1.9, '#ffb8cc'); env.sfx.good(); for (let i = 0; i < 150; i++) { const a = rand(0, TAU), v = rand(1, 11); this.petals.add({ ...p, vx: Math.cos(a) * v, vy: Math.sin(a) * v + 2, vz: rand(-3, 5), drag: 1.5, g: 1.2, sway: 1.4, size: rand(.12, .3), life: rand(2, 5), color: new T.Color(pick(['#ffb3c8', '#ff93b3', '#ffe4ec'])) }); } }
+    if (g === 'call') s.storm = .1; if (g === 'gun') s.gun = 0; s.trail = []; void z;
+  }
   update(dt) {
-    const { env } = this, { fx, w, h, hands } = env;
-    this.t += dt; this.shake = Math.max(0, this.shake - dt * 2); this.flash = Math.max(0, this.flash - dt * 2.5);
-    if (Math.random() < dt * 5) fx.add({ kind: 'petal', x: rand(0, w * 1.2), y: -20, vx: rand(-90, -30), vy: rand(50, 110), r: rand(6, 11), life: 12, color: pick(PETAL), spin: rand(-2, 2), a: rand(0, TAU) });
-    for (const id of this.state.keys()) if (!hands.some(q => q.id === id)) this.state.delete(id);
-
-    const [a, b] = hands, both = a && b && [a, b].every(q => q.gesture === 'open' || q.gesture === 'four');
-    if (both && dist(a.palm, b.palm) < (a.size + b.size) * 2.4) {
-      this.sphere = Math.min(1, this.sphere + dt / 2);
-      this.mid = { x: (a.palm.x + b.palm.x) / 2, y: (a.palm.y + b.palm.y) / 2 };
-      this.suck(this.mid, 160 + 200 * this.sphere, BLUE, dt * 80);
-    } else if (this.sphere > .6 && both) {   // pulling the hands apart throws the sphere
-      this.boom(this.mid, BLUE, this.sphere); this.beam(this.mid, { x: 0, y: -1 }, BLUE, this.sphere * 1.6); this.sphere = 0;
-    } else this.sphere = Math.max(0, this.sphere - dt * 2);
+    const { env } = this, { stage, hands, sfx } = env, S = this.sparks; this.t += dt; let light = null, near = 0; const lens = stage.u.lens.value; lens.w *= .8;
+    for (const [id, s] of this.state) if (!hands.some(q => q.id === id)) { this.drop(s); this.state.delete(id); }
+    const [a, b] = hands, open = q => q.gesture === 'open' || q.gesture === 'four', both = a && b && open(a) && open(b), fists = a && b && a.gesture === 'fist' && b.gesture === 'fist';
+    if (both && dist(a.palm, b.palm) < (a.size + b.size) * 2.4) { this.ball = Math.min(1, this.ball + dt / 2.2); this.mid = { x: (a.palm.x + b.palm.x) / 2, y: (a.palm.y + b.palm.y) / 2 }; if (this.ball > .1) this.name('ball', 'giant sphere'); }
+    else if (this.ball > .55 && both) { const p = stage.at(this.mid.x, this.mid.y, .5); this.blast(p, BLUE, .6 + this.ball); this.beam(p, UP.clone(), BLUE, this.ball * 1.7); this.shout('極大爆発', this.mid.x, this.mid.y - 190, ICE); this.ball = 0; } else this.ball = Math.max(0, this.ball - dt * 2);
+    this.aura = clamp(this.aura + (fists ? dt / 1.2 : -dt * .9), 0, 1); if (fists && this.aura > .2) this.name('aura', 'full power aura');
+    if (this.aura > .98 && !this.peak) { this.peak = true; this.shout('全開', env.w / 2, env.h * .3, C.sun); stage.shake(1); stage.flash(.6, GOLD); stage.wave(env.w / 2, env.h * .6, 1.4, 1); sfx.boom(); } if (this.aura < .3) this.peak = false;
 
     for (const hand of hands) {
-      const s = this.state.get(hand.id) || { charge: 0, was: '', idle: 0 }, z = hand.size;
-      if (hand.gesture === 'fist') {
-        const before = s.charge; s.charge = Math.min(1, s.charge + dt / 1.6); s.idle = 0;
-        this.suck(hand.palm, z * 2.6, C.sun, dt * (40 + 90 * s.charge));
-        if (before < 1 && s.charge === 1) { this.shout('全開', hand.palm.x, hand.palm.y - z * 1.8, C.sun); env.sfx.good(); }
-      } else if (s.charge > 0) {
-        s.idle += dt;
-        if (hand.gesture === 'open' && s.charge > .3) {
-          const up = { x: hand.pts[9].x - hand.pts[0].x, y: hand.pts[9].y - hand.pts[0].y }, l = Math.hypot(up.x, up.y) || 1;
-          this.beam(hand.palm, { x: up.x / l, y: up.y / l }, s.charge > .95 ? BLUE : C.sun, s.charge, hand.id); this.boom(hand.palm, C.sun, s.charge); s.charge = 0;
-        } else if (s.idle > .6) s.charge = 0;
-      }
-      if (hand.gesture === 'point') for (let i = 0; i < 4; i++) fx.add({ x: hand.tip.x, y: hand.tip.y, vx: rand(-160, 160), vy: rand(-160, 160), g: 350, life: rand(.3, .8), r: rand(1.5, 4), color: pick(FIRE) });
-      if (hand.gesture === 'rock') for (const i of [8, 20]) for (let n = 0; n < 3; n++) fx.add({ x: hand.pts[i].x + rand(-z, z) * .1, y: hand.pts[i].y, vx: rand(-40, 40), vy: rand(-420, -150), life: rand(.3, .7), r: rand(.08, .2) * z, color: pick(FIRE) });
-      if (hand.gesture === 'thumbs_up' && s.was !== 'thumbs_up') {
-        this.shout('最高', hand.palm.x, hand.palm.y - z * 1.8, C.rose); env.sfx.good();
-        for (let i = 0; i < 90; i++) { const q = rand(0, TAU), v = rand(100, 750); fx.add({ kind: 'petal', x: hand.palm.x, y: hand.palm.y, vx: Math.cos(q) * v, vy: Math.sin(q) * v, drag: 1.6, g: 120, life: rand(1.2, 2.8), r: rand(6, 14), color: pick(PETAL), spin: rand(-5, 5) }); }
-      }
-      s.was = hand.gesture; this.state.set(hand.id, s);
+      let s = this.state.get(hand.id); if (!s) this.state.set(hand.id, s = { charge: 0, was: '', idle: 0, wind: 0, hole: 0, circle: 0, trail: [] });
+      const g = hand.gesture, z = hand.size / stage.unit, p = stage.at(hand.palm.x, hand.palm.y, .3), tip = i => stage.at(hand.pts[i].x, hand.pts[i].y, .4); if (g !== s.was) { this.enter(hand, s, s.was); s.was = g; }
+      if (g === 'fist') {
+        const before = s.charge; s.charge = Math.min(1, s.charge + dt / 1.5); s.idle = 0; if (before < 1 && s.charge === 1) { this.shout('気', hand.palm.x, hand.palm.y - hand.size * 2, C.sun); sfx.good(); stage.wave(hand.palm.x, hand.palm.y, .5, .5); }
+        const c = s.charge > .95 ? BLUE : GOLD; for (let i = 0, n = Math.floor(dt * (60 + 190 * s.charge) + Math.random()); i < n; i++) { const r = rand(1.2, 3.4) * z, q = rand(0, TAU); S.add({ x: p.x + Math.cos(q) * r, y: p.y + Math.sin(q) * r, z: rand(-.6, .8), vx: -Math.cos(q) * r * 3.1 - Math.sin(q) * 2.4, vy: -Math.sin(q) * r * 3.1 + Math.cos(q) * 2.4, size: rand(.03, .09), life: .32, color: hdr(c, 6) }); }
+        if (Math.random() < dt * 20 * s.charge) this.fire.add({ x: p.x + rand(-.3, .3) * z, y: p.y + z * .7, z: rand(-.4, .4), w: z * 1.7, h: z * (2 + 2 * s.charge), turn: rand(-.15, .15), time: .5, vy: 1.5, alpha: .6, heat: s.charge > .95 ? [.3, .85, 2.4] : [1.2, 1.1, .8] }); if (Math.random() < s.charge * .8) { const q = rand(0, TAU); this.bolts.bolt(p, p.clone().add(V(Math.cos(q), Math.sin(q), 0).multiplyScalar(z * rand(1.1, 2.3))), hdr(c, 2.2), .1 * z + .05, .2); } light = c; near = Math.max(near, .5 + s.charge); this.lamp.position.copy(p).setZ(2);
+      } else if (s.charge > 0) { s.idle += dt; if (open(hand) && s.charge > .3) { const d = this.dir(hand, 0, 9), c = s.charge > .95 ? BLUE : GOLD; this.beam(p, d, c, s.charge, hand.id); this.blast(p, c, .35 + s.charge * .65, false); this.shout(pick(['波動砲', 'ドン!', 'バーン!']), hand.palm.x + rand(-160, 160), hand.palm.y - hand.size * 2.2); this.name('beam', 'energy beam'); s.charge = 0; } else if (s.idle > .6) s.charge = 0; }
+      // spell circle in front of the palm
+      const circle = open(hand) && !this.ball && !this.beams.some(q => q.id === hand.id); s.circle = clamp(s.circle + (circle ? dt * 3 : -dt * 5), 0, 1); if (s.circle > .5 && circle) this.name('circle', 'spell circle');
+      if (s.circle > 0 && !s.disc) { s.disc = new T.Group(); for (const [k, sc] of [[1, 1], [-1.7, .58], [.6, 1.32]]) { const m = own(new T.Mesh(new T.PlaneGeometry(1, 1), additive(new T.MeshBasicMaterial({ map: this.sigilMap, color: hdr(GOLD, 2.4), side: T.DoubleSide, opacity: 1 })))); m.userData.k = k; m.scale.setScalar(sc); m.position.z = k * .12; m.renderOrder = 14; s.disc.add(m); } env.scene.add(s.disc); }
+      if (s.disc) { const e = ease(0, 1, s.circle); s.disc.visible = e > 0; s.disc.position.copy(p).setZ(.5); s.disc.scale.setScalar(z * 4.2 * (.4 + .6 * e)); s.disc.rotation.set(lim(hand.pitch || 0, -60, 60) * Math.PI / 260, lim(((hand.yaw || 0) + 450) % 180 - 90, -70, 70) * Math.PI / 220, 0); s.disc.children.forEach(m => { m.rotation.z += dt * m.userData.k * .8; m.material.opacity = e * (Math.abs(m.userData.k) === 1 ? 1 : .55) * (.9 + .1 * Math.sin(this.t * 12)); }); if (e > .6 && Math.random() < dt * 24) { const q = rand(0, TAU), r = z * 2.05; S.add({ x: p.x + Math.cos(q) * r, y: p.y + Math.sin(q) * r, z: .5, vy: rand(.5, 2), size: rand(.03, .08), life: rand(.4, 1), color: hdr(GOLD, 6) }); } if (e > .3 && !light) { light = GOLD; near = Math.max(near, .5); this.lamp.position.copy(p).setZ(2); } }
+      if (g === 'peace') { this.name('bolt', 'lightning'); const q = tip(8), w = tip(12), c = hdr('#5fb4ff', 2.6); this.bolts.bolt(q, w, c, .12, .45); this.bolts.bolt(q, w, c, .07, .7); for (const e of [q, w]) for (let i = 0; i < 2; i++) { const k = rand(0, TAU); this.bolts.bolt(e, e.clone().add(V(Math.cos(k), Math.sin(k) + .3, 0).multiplyScalar(z * rand(.5, 1.7))), c, .08, .25); } if (Math.random() < dt * 5) { const k = V(rand(-1, 1), rand(-.2, 1), 0).normalize().multiplyScalar(9); this.bolts.strike(q.clone(), q.clone().add(k), c, .22, .22); sfx.zap?.(); stage.flash(.12, '#a8d4ff'); } S.burst(pick([q, w]), 2, { speed: 6, color: hdr('#8fd0ff', 7), life: .3, g: 8 }); light = '#6db8ff'; near = Math.max(near, rand(.5, 1.3)); this.lamp.position.copy(q).setZ(2); }
+      if (g === 'rock') { this.name('fire', 'fire'); for (const i of [8, 20]) { const q = tip(i), d = this.dir(hand, i - 3, i); if (Math.random() < dt * 24) this.fire.add({ x: q.x + d.x * z * .55, y: q.y + z * .75, z: q.z + rand(-.2, .2), w: z * 1.15, h: z * 2.1, vx: d.x * 1.5, vy: 1.6, turn: rand(-.12, .12), time: rand(.5, .8), grow: .4, alpha: .95, heat: [1.25, 1.1, 1] }); if (Math.random() < .5) S.add({ ...q, vx: rand(-1, 1), vy: rand(2, 6), curl: rand(-3, 3), size: rand(.02, .06), life: rand(.5, 1.3), color: hdr(FIRE, 7) }); } light = '#ff8a3a'; near = Math.max(near, rand(.8, 1.1)); this.lamp.position.copy(p).add(V(0, z, 2)); }
+      if (g === 'three') { this.name('ice', 'ice'); if (!s.ice) { s.ice = Array.from({ length: 9 }, (_, i) => { const m = new T.Mesh(this.gem, this.ice); m.castShadow = true; m.userData = { i, k: rand(.7, 1.15), d: UP.clone() }; env.scene.add(m); return m; }); s.grow = 0; stage.wave(hand.palm.x, hand.palm.y, .3, .5); sfx.good(); } s.grow = Math.min(1, s.grow + dt * 2.2); for (const m of s.ice) { const q = this.t * .9 + m.userData.i / 9 * TAU, d = V(Math.cos(q), Math.sin(q), Math.sin(q * 2) * .3); m.userData.d = d.clone().setZ(0).normalize(); m.position.copy(p).addScaledVector(d, z * 1.35); m.quaternion.setFromUnitVectors(UP, d.normalize()); m.scale.set(z * .75, z * 1.5 * m.userData.k, z * .75).multiplyScalar(ease(0, 1, s.grow * 1.6 - m.userData.i / 15)); } if (Math.random() < dt * 9) this.smoke.add({ x: p.x + rand(-1, 1) * z, y: p.y - z * .4, z: -.3, w: z * 2.6, h: z * 1.8, vy: -.5, time: 1.6, alpha: .22, tone: [.75, .9, 1.1] }); if (Math.random() < dt * 30) S.add({ x: p.x + rand(-2, 2) * z, y: p.y + rand(-2, 2) * z, z: rand(-1, 1), vy: rand(-.7, -.1), size: rand(.02, .05), life: rand(.5, 1.4), color: hdr(ICE, 4) }); }
+      s.wind = clamp(s.wind + (g === 'ok' ? dt / 1.1 : -dt * 4), 0, 1);
+      if (s.wind > 0 && !s.orb) { s.orb = own(new T.Mesh(this.orb.geometry, orbMaterial('#6fc4ff', true))); s.orb.renderOrder = 16; s.halo = halo('#4aa8ff', 1, 1.6); env.scene.add(s.orb, s.halo); }
+      if (s.orb) { const e = ease(0, 1, s.wind); s.orb.visible = s.halo.visible = e > .01; const q = p.clone().add(V(0, z * .9, .6)); s.orb.position.copy(q); s.orb.scale.setScalar(z * .85 * e * (1 + .02 * Math.sin(this.t * 40))); s.orb.material.uniforms.t.value = this.t; s.orb.material.uniforms.k.value = e; s.halo.position.copy(q); s.halo.scale.setScalar(z * 4 * e); if (g === 'ok') { this.name('wind', 'wind sphere'); const m = stage.toScreen(q); lens.set(m.x, m.y, z * stage.unit * 2.1, .5 * e); for (let i = 0; i < 3; i++) { const k = rand(0, TAU), r = z * rand(.9, 2.2); S.add({ x: q.x + Math.cos(k) * r, y: q.y + Math.sin(k) * r * .8, z: q.z, vx: -Math.sin(k) * 11, vy: Math.cos(k) * 9, curl: 11 / r, size: rand(.02, .05), life: .4, color: hdr('#a8dcff', 5) }); } light = '#6fc4ff'; near = Math.max(near, e); this.lamp.position.copy(q).setZ(2.5); } }
+      if (g === 'gun') { this.name('gun', 'spirit shots'); if ((s.gun -= dt) <= 0) { s.gun = .3; const q = tip(8), d = this.dir(hand, 5, 8), h = halo('#67d6ff', z * 1.6, 7); h.position.copy(q); env.scene.add(h); this.shots.push({ h, p: q, v: d.multiplyScalar(24), age: 0 }); S.burst(q, 16, { speed: 6, color: hdr('#8fe0ff', 6), life: .25 }); stage.wave(hand.tip.x, hand.tip.y, .12, .3); sfx.laser(); } }
+      if (g === 'point') { this.name('trail', 'light trail'); const q = tip(8); s.trail.push(q); if (s.trail.length > 46) s.trail.shift(); s.ribbon ||= new Ribbon(env.scene, 48, trailMaterial('#ffb347', 3.2)); s.ribbon.line(s.trail, k => .06 + .26 * k * z); s.ribbon.mesh.visible = s.trail.length > 2; for (let i = 0; i < 2; i++) S.add({ ...q, vx: rand(-2, 2), vy: rand(-2, 2), g: 6, size: rand(.02, .06), life: rand(.3, .9), color: hdr(FIRE, 8) }); } else if (s.ribbon) s.ribbon.mesh.visible = false;
+      if (g === 'call' && s.storm !== undefined && (s.storm -= dt) <= 0) { s.storm = rand(.7, 1.1); this.name('thunder', 'thunder strike'); const sky = V(p.x + rand(-3, 3), 7, -1), c = hdr('#8f9dff', 3.4); this.bolts.strike(sky, p.clone(), c, .5, .42); this.bolts.strike(sky.clone().add(V(rand(-1, 1), 0, 0)), p.clone(), c, .22, .3); this.blast(p, '#aab8ff', .5, false); this.smoke.add({ x: p.x, y: p.y, z: -.5, w: z * 5, h: z * 5, time: 1.2, alpha: .35, tone: [.5, .52, .65] }); this.shout('雷', hand.palm.x + rand(-140, 140), hand.palm.y - hand.size * 2.3, '#cdd6ff'); }
+      s.hole = clamp(s.hole + (g === 'thumbs_down' ? dt / 1.3 : -dt * 4), 0, 1);
+      if (s.hole > 0 && !s.pit) { s.pit = own(new T.Mesh(new T.PlaneGeometry(1, 1), holeMaterial())); s.pit.renderOrder = 13; env.scene.add(s.pit); }
+      if (s.pit) { const e = ease(0, 1, s.hole), q = p.clone().add(V(0, -z * 1.4, .2)); s.pit.visible = e > .01; s.pit.position.copy(q); s.pit.rotation.z = -.25; s.pit.scale.setScalar(z * 5.4 * e); s.pit.material.uniforms.t.value = this.t; s.pit.material.uniforms.k.value = e; if (g === 'thumbs_down') { this.name('hole', 'black hole'); const m = stage.toScreen(q); lens.set(m.x, m.y, z * stage.unit * 6 * e, -1.5 * e); for (let i = 0; i < 5; i++) { const k = rand(0, TAU), r = z * rand(2.5, 5.5); S.add({ x: q.x + Math.cos(k) * r, y: q.y + Math.sin(k) * r * .7, z: q.z, vx: -Math.cos(k) * r * 1.6 - Math.sin(k) * 6, vy: -Math.sin(k) * r * 1.3 + Math.cos(k) * 5, curl: 2.6, size: rand(.02, .06), life: .6, color: hdr(pick(['#c77dff', '#ff9a6a']), 5) }); } stage.shake(.25 * e); } }
     }
+    // giant sphere between two hands
+    const on = this.ball > .02 && this.mid; this.orb.visible = this.orbHalo.visible = !!on;
+    if (on) { const e = this.ball, p = stage.at(this.mid.x, this.mid.y, .5), r = .4 + 1.5 * e; this.orb.position.copy(p); this.orb.scale.setScalar(r * (1 + .03 * Math.sin(this.t * 33))); Object.assign(this.orb.material.uniforms, { t: { value: this.t }, k: { value: Math.min(1, e * 5) } }); this.orbHalo.position.copy(p); this.orbHalo.scale.setScalar(r * 5.5); lens.set(this.mid.x, this.mid.y, r * stage.unit * 2.4, .8 * e); for (const hand of hands) for (const i of TIPS) if (Math.random() < .55) this.bolts.bolt(stage.at(hand.pts[i].x, hand.pts[i].y, .4), p, hdr(BLUE, 2.4), .1, .13); for (let i = 0; i < 6; i++) { const k = rand(0, TAU), q = r * rand(2, 4.5); S.add({ x: p.x + Math.cos(k) * q, y: p.y + Math.sin(k) * q, z: p.z, vx: -Math.cos(k) * q * 2.8, vy: -Math.sin(k) * q * 2.8, size: rand(.03, .09), life: .34, color: hdr('#7cc4ff', 6) }); } stage.shake(.35 * e); light = BLUE; near = 1 + e * 1.6; this.lamp.position.copy(p).setZ(3); }
+    // aura around the whole body
+    this.person.update(); const A = this.auraMesh; A.visible = this.aura > .01 && !!env.mask; if (A.visible) { const u = A.material.uniforms; A.position.copy(this.person.position); A.scale.copy(this.person.scale); u.map.value = this.person.material.uniforms.map.value; u.t.value = this.t; u.k.value = ease(0, 1, this.aura) * (.85 + .15 * Math.sin(this.t * 23)); u.color.value.copy(hdr(this.aura > .97 ? '#ffd24a' : GOLD, 2.3)); stage.shake(.4 * this.aura); if (Math.random() < this.aura * .5) { const x = rand(-.35, .35) * stage.wide; this.bolts.bolt(V(x, rand(-4, 1), 0), V(x + rand(-1.5, 1.5), rand(0, 4), 0), hdr('#ffe28a', 2), .1, .22); } for (let i = 0; i < 4 * this.aura; i++) S.add({ x: rand(-.5, .5) * stage.wide, y: -5.2, z: rand(-2, 1), vy: rand(4, 11), size: rand(.03, .1), life: rand(.6, 1.3), color: hdr(GOLD, 6) }); if (Math.random() < .25 * this.aura) this.chips.add({ x: rand(-.5, .5) * stage.wide, y: -5.4, z: rand(-2, 0), vy: rand(2, 5), g: 0, size: rand(.05, .16), life: 2.4, color: new T.Color('#6b625a') }); if (!light) { light = GOLD; near = this.aura * 1.5; this.lamp.position.set(0, 0, 4); } }
+    // dragon breath: fire from an open mouth
+    const f = env.face.find(q => q.mesh && q.jaw > .42); this.breath = clamp(this.breath + (f ? dt * 4 : -dt * 5), 0, 1); if (f) { this.at = face3d(f, env, this.at || {}); if (this.breath > .5) this.name('breath', 'dragon breath'); const q = this.at.lips, w = this.at.wide, d = V(0, -.22, 1).applyQuaternion(this.at.turn), side = d.x * 9; for (let i = 0; i < 2; i++) this.fire.add({ x: q.x + rand(-.1, .1) * w, y: q.y + rand(-.05, .05), z: q.z + .5, vx: side + rand(-1.2, 1.2), vy: -2.6 + rand(-1, .8), w: w * .55, h: w * .95, grow: 3.4, turn: rand(0, TAU), time: rand(.45, .85), alpha: .85 * this.breath, heat: [1.4, 1.15, 1] }); S.burst(q, 5, { speed: 8, color: hdr('#ffa348', 8), life: .6, g: 4 }); light = FIRE; near = 1.6; this.lamp.position.copy(q).setZ(q.z + 2.5); }
+
     for (const q of this.beams) {
-      q.age += dt; const hand = hands.find(o => o.id === q.id); if (hand) { q.x = hand.palm.x; q.y = hand.palm.y; }
-      for (let i = 0; i < 4; i++) { const d = rand(0, h); fx.add({ kind: 'streak', x: q.x + q.d.x * d, y: q.y + q.d.y * d, vx: q.d.x * 900 + rand(-200, 200), vy: q.d.y * 900 + rand(-200, 200), life: .3, r: 3, color: q.color }); }
+      q.age += dt; const hand = hands.find(o => o.id === q.id); if (hand) { q.from.copy(stage.at(hand.palm.x, hand.palm.y, .3)); if (open(hand)) q.dir.lerp(this.dir(hand, 0, 9), 1 - Math.exp(-dt * 7)).normalize(); }
+      const k = Math.min(1, q.age * 11) * Math.min(1, (q.life - q.age) * 4), w = (1.6 + 4.2 * q.power) * (.3 + .7 * k), u = q.m.material.uniforms; q.m.position.copy(q.from); q.m.rotation.z = Math.atan2(q.dir.y, q.dir.x); const L = 24 * Math.min(1, q.age * 6 + .05); q.m.scale.set(L, w, 1); u.long.value = L / 2.2; u.t.value = this.t; u.k.value = k; q.ring.position.copy(q.from); q.ring.scale.setScalar(w * 1.9 * k); stage.shake(.75 * q.power * k); light = q.color; near = 2.4 * k; this.lamp.position.copy(q.from).addScaledVector(q.dir, 3).setZ(3);
+      for (let i = 0; i < 7; i++) { const d = rand(0, 14), n = V(-q.dir.y, q.dir.x, 0).multiplyScalar(rand(-.5, .5) * w), e = q.from.clone().addScaledVector(q.dir, d).add(n); S.add({ ...e, vx: q.dir.x * 26 + n.x * 3, vy: q.dir.y * 26 + n.y * 3, size: rand(.03, .1), life: .35, color: hdr(q.color, 6) }); } if (Math.random() < .5) this.bolts.bolt(q.from, q.from.clone().addScaledVector(q.dir, 12).add(V(rand(-1, 1), rand(-1, 1), 0).multiplyScalar(w * .4)), hdr(q.color, 2), .16, .06);
+      if (q.age >= q.life) env.scene.remove(q.m, q.ring);
     }
     this.beams = this.beams.filter(q => q.age < q.life);
-    for (const q of this.words) q.age += dt;
-    this.words = this.words.filter(q => q.age < 1);
+    const W = stage.wide / 2; for (const q of this.shots) { q.age += dt; q.p.addScaledVector(q.v, dt); q.h.position.copy(q.p); for (let i = 0; i < 3; i++) S.add({ ...q.p, vx: rand(-1, 1) - q.v.x * .05, vy: rand(-1, 1) - q.v.y * .05, size: rand(.04, .13), life: .35, color: hdr('#5fd0ff', 5) }); if (Math.abs(q.p.x) > W || Math.abs(q.p.y) > 5 || q.age > 1.5) { q.dead = true; env.scene.remove(q.h); const e = q.p.clone(); e.x = clamp(e.x, -W, W); e.y = clamp(e.y, -5, 5); this.blast(e, BLUE, .42); } } this.shots = this.shots.filter(q => !q.dead);
+    for (const q of this.shards) { q.age += dt; q.m.position.addScaledVector(q.v, dt); q.m.rotateY(dt * 9); S.add({ ...q.m.position, size: rand(.03, .07), life: .4, color: hdr(ICE, 4) }); const m = q.m.position; if (Math.abs(m.x) > W || Math.abs(m.y) > 5) { q.dead = true; env.scene.remove(q.m); for (let i = 0; i < 12; i++) this.chips.add({ x: clamp(m.x, -W, W), y: clamp(m.y, -5, 5), z: m.z, vx: -Math.sign(m.x) * rand(0, 5) + rand(-3, 3), vy: rand(-2, 6), size: rand(.04, .14), life: 1.6 }); env.sfx.hit(); } } this.shards = this.shards.filter(q => !q.dead);
+    this.lamp.intensity += ((light ? near * 55 : 0) - this.lamp.intensity) * .35; if (light) this.lamp.color.set(light); this.dim += ((light ? .3 + .16 * Math.min(1, near) : .22) - this.dim) * .12; if (lens.w > -.01 && lens.w < .01) lens.z = 0;
+    if (Math.random() < dt * 1.6) this.petals.add({ x: rand(-.3, .6) * stage.wide, y: 5.6, z: rand(-3, 3), vx: rand(-1.6, -.5), vy: rand(-1.4, -.7), g: 0, sway: 1, size: rand(.1, .2), life: 9, spin: rand(-3, 3), color: new T.Color('#ffb3c8') });
+    for (const q of this.words) q.age += dt; this.words = this.words.filter(q => q.age < 1.1);
+    const tip = Math.floor(this.t / 3.2) % POWERS.length; env.hint(this.ball > .55 ? 'Now pull your hands apart' : `${POWERS[tip][0]}: ${POWERS[tip][1]}`);
   }
-  suck(p, r, color, n) {
-    for (let i = 0; i < Math.floor(n + Math.random()); i++) { const a = rand(0, TAU), d = r * rand(.6, 1); this.env.fx.add({ kind: 'streak', x: p.x + Math.cos(a) * d, y: p.y + Math.sin(a) * d, vx: -Math.cos(a) * d * 2.8, vy: -Math.sin(a) * d * 2.8, life: .33, r: 3, color }); }
-  }
-  beam(p, d, color, power, id) { this.beams.push({ x: p.x, y: p.y, d, color, power, id, age: 0, life: .5 + power * .7 }); }
-  boom(p, color, power) {
-    if (!calm.matches) { this.shake = power; this.flash = power * .5; }
-    this.env.fx.burst(p.x, p.y, 90, { speed: 1100 * power, color, drag: 2, kind: 'streak' }); this.env.sfx.boom();
-    this.shout(pick(['ドン!', 'ゴゴゴ', 'バーン!']), clamp(p.x + rand(-200, 200), 160, this.env.w - 160), clamp(p.y - 160, 120, this.env.h), C.chalk);
-  }
-  sigil(g, hand) {
-    const { palm: p, size: z } = hand, base = hand.roll * Math.PI / 180;
-    g.save(); g.translate(p.x, p.y); g.globalCompositeOperation = 'lighter'; g.strokeStyle = C.sun; g.lineJoin = 'round';
-    for (const [r, n, dir, wide] of [[1.75, 24, .5, 3], [1.4, 4, -.8, 3], [1.4, 3, 1.1, 2], [.8, 6, -1.4, 2]]) {
-      const turn = base + this.t * dir; g.lineWidth = wide;
-      g.beginPath(); g.arc(0, 0, z * r, 0, TAU); g.stroke(); g.beginPath();
-      if (n === 24) for (let i = 0; i < n; i++) { const a = turn + i / n * TAU, k = i % 3 ? .93 : .86; g.moveTo(Math.cos(a) * z * r, Math.sin(a) * z * r); g.lineTo(Math.cos(a) * z * r * k, Math.sin(a) * z * r * k); }
-      else { for (let i = 0; i < n; i++) g.lineTo(Math.cos(turn + i / n * TAU) * z * r, Math.sin(turn + i / n * TAU) * z * r); g.closePath(); }
-      g.stroke();
-    }
-    g.restore(); glow(g, p.x, p.y, z * 2, C.sun, .3);
-  }
-  speedLines(g, p, k) {
-    const { w, h } = this.env, R = Math.hypot(w, h); g.save(); g.fillStyle = C.chalk; g.globalAlpha = .5 * k;
-    for (let i = 0; i < 60; i++) { const a = i / 60 * TAU + (calm.matches ? 0 : rand(-.04, .04)), inner = R * (.34 + .12 * Math.sin(i * 7.3)), t = .008; g.beginPath(); g.moveTo(p.x + Math.cos(a) * inner, p.y + Math.sin(a) * inner); g.lineTo(p.x + Math.cos(a - t) * R, p.y + Math.sin(a - t) * R); g.lineTo(p.x + Math.cos(a + t) * R, p.y + Math.sin(a + t) * R); g.fill(); }
-    g.restore();
-  }
+  drop(s) { const { scene } = this.env; for (const o of [s.disc, s.orb, s.halo, s.pit, s.ribbon?.mesh, ...(s.ice || [])]) if (o) scene.remove(o); }
+  animate(dt) { for (const q of [this.sparks, this.fire, this.boom, this.smoke, this.bolts, this.petals, this.chips]) q.update(dt); }
   draw(g) {
-    const { env } = this, { w, h, hands } = env;
-    if (this.shake) g.translate(rand(-1, 1) * 16 * this.shake, rand(-1, 1) * 16 * this.shake);
-    for (const hand of hands) {
-      const s = this.state.get(hand.id), z = hand.size, charge = s?.charge || 0;
-      if (charge > .25) this.speedLines(g, hand.palm, charge);
-      if (charge) { glow(g, hand.palm.x, hand.palm.y, z * (1.4 + charge * 1.8 + (calm.matches ? 0 : rand(0, .2))), charge > .95 ? BLUE : C.sun, .9); if (charge > .6) for (let i = 0; i < 2; i++) { const a = rand(0, TAU); bolt(g, hand.palm, { x: hand.palm.x + Math.cos(a) * z * 2, y: hand.palm.y + Math.sin(a) * z * 2 }, BLUE, 2, .3); } }
-      if (hand.gesture === 'open' && this.sphere < .1) this.sigil(g, hand);
-      if (hand.gesture === 'peace') { bolt(g, hand.pts[8], hand.pts[12], BLUE, 3, .5); bolt(g, hand.pts[8], hand.pts[12], BLUE, 2, .9); for (const i of [8, 12]) { glow(g, hand.pts[i].x, hand.pts[i].y, z * .5, BLUE); bolt(g, hand.pts[i], { x: hand.pts[i].x + rand(-1, 1) * z, y: hand.pts[i].y - rand(.4, 1.4) * z }, BLUE, 2, .3); } }
-      drawHand(g, hand.pts, { color: charge > .95 || hand.gesture === 'peace' ? BLUE : C.sun, width: 3, alpha: .8 });
+    const { w } = this.env;
+    for (const q of this.words) {   // brush-lettered shouts that slam in
+      const k = Math.min(1, q.age * 8), s = 2.1 - 1.1 * k * (2 - k); g.save(); g.translate(q.x, q.y); g.rotate(q.a); g.transform(1, 0, -.12, 1, 0, 0); g.scale(s, s); g.globalAlpha = Math.min(1, (1.1 - q.age) * 3.5); g.font = `400 ${Math.min(120, w * .085)}px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+      g.shadowColor = q.color; g.shadowBlur = 34; g.lineWidth = 15; g.strokeStyle = '#120c08'; g.strokeText(q.s, 0, 0); g.shadowBlur = 0; g.fillStyle = q.color; g.fillText(q.s, 0, 0); g.globalAlpha *= .85; g.fillStyle = '#ffffff'; g.save(); g.beginPath(); g.rect(-w, -w, w * 2, w * .985); g.clip(); g.fillText(q.s, 0, 0); g.restore(); g.restore();
     }
-    if (this.sphere > .03 && this.mid) {
-      const r = 30 + 110 * this.sphere, m = this.mid; glow(g, m.x, m.y, r * 2.6, BLUE); disc(g, m.x, m.y, r * .75, '#e9f7ff');
-      for (const hand of hands) for (const i of TIPS) if (Math.random() < .5) bolt(g, hand.pts[i], m, BLUE, 1.5, .2);
-      env.hint(this.sphere > .6 ? 'Now pull your hands apart' : 'Keep both open hands close to grow the sphere');
-    } else env.hint('Fist, then open: beam.  Two fingers: lightning.  Rock sign: fire.  Thumbs up: petals.  Two open hands close: sphere.');
-    for (const q of this.beams) {
-      const k = Math.min(1, q.age * 14) * Math.min(1, (q.life - q.age) * 5), L = Math.hypot(w, h), wide = (50 + 110 * q.power) * k;
-      g.save(); g.globalCompositeOperation = 'lighter'; g.translate(q.x, q.y); g.rotate(Math.atan2(q.d.y, q.d.x));
-      for (const [f, c, a] of [[1.7, q.color, .22], [1, q.color, .5], [.5, '#ffffff', .95]]) { const y = wide * f * (calm.matches ? 1 : rand(.92, 1.08)); g.fillStyle = c; g.globalAlpha = a; g.beginPath(); g.arc(0, 0, y / 2, Math.PI / 2, Math.PI * 1.5); g.lineTo(L, -y / 2); g.lineTo(L, y / 2); g.fill(); }
-      g.restore();
-    }
-    env.fx.draw(g);
-    for (const q of this.words) {
-      const k = Math.min(1, q.age * 9); g.save(); g.translate(q.x, q.y); g.rotate(q.a); g.scale(1.7 - .7 * k, 1.7 - .7 * k); g.globalAlpha = Math.min(1, (1 - q.age) * 3);
-      g.font = `400 ${Math.min(110, w * .09)}px ${JP}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; g.lineWidth = 16; g.strokeStyle = C.ink; g.strokeText(q.s, 0, 0); g.fillStyle = q.color; g.fillText(q.s, 0, 0); g.restore();
-    }
-    if (this.flash) { g.globalAlpha = this.flash; g.fillStyle = '#ffffff'; g.fillRect(-20, -20, w + 40, h + 40); }
   }
 }
-export default { id: 'anime', title: 'Anime Powers', blurb: 'Charge a fist, open it, and fire a beam.', bg: '#f8a9be', fg: '#1d1712', dim: 0.35, create: env => new Anime(env) };
+export default { id: 'anime', title: 'Anime Powers', blurb: 'Fourteen powers, straight from your hands.', bg: '#f8a9be', fg: '#1d1712', dim: 0.3, needs: ['person', 'face'], watch: 'none', assets: ['fx/fire.webp', 'fx/boom.webp', 'fx/puff.webp'], create: env => new Anime(env) };
