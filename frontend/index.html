@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Handplay</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path fill='%23d8391a' d='M0 0h32v32H0z'/><path d='M10 27V14m4 0V5m4 9V4m4 10V7M10 20h12' stroke='%23fff' stroke-width='4' stroke-linecap='round'/></svg>">
+  <link rel="preload" href="fonts/DelaGothicOne.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <canvas id="stage" aria-label="Camera view and game"></canvas>
+
+  <main id="menu">
+    <div id="mirror">
+      <h1>Handplay</h1>
+      <p id="tip"></p>
+    </div>
+  </main>
+
+  <section id="play" hidden>
+    <div id="topbar">
+      <button id="back" data-hand type="button">Menu</button>
+      <dl id="hud"></dl>
+      <div id="tools"></div>
+    </div>
+    <p id="hint"></p>
+  </section>
+
+  <section id="dialog" role="dialog" aria-labelledby="dialog-title" hidden>
+    <div id="dialog-head"><canvas aria-hidden="true"></canvas><h2 id="dialog-title"></h2></div>
+    <div id="dialog-body"></div>
+    <div id="dialog-buttons"></div>
+  </section>
+
+  <p id="notice" role="status" hidden></p>
+  <footer id="status">
+    <button id="mute" data-hand type="button" aria-pressed="false">Sound on</button>
+    <span id="stats"></span>
+  </footer>
+  <div id="cursors" aria-hidden="true"></div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

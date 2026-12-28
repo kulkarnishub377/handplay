@@ -1,0 +1,282 @@
+"""The background workers. All of these run at once, off the web server's thread:
+
+  capture thread   - reads the webcam and always keeps only the newest frame
+  tracking threads - each takes the next new frame, finds hands and works out angles
+  encoder threads  - compress the same frame to JPEG while tracking runs
+
+Tracking one frame takes longer than the gap between frames, so several trackers
+share the work. Results are published in order. Until the model has loaded, the
+capture thread sends plain video so the page is never blank.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import struct
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Callable
+
+# Without this the Windows camera driver can take many seconds to open.
+os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
+
+import cv2
+import numpy as np
+
+from .demo import demo_frame, demo_hands
+from .geometry import OneEuro, analyze
+from .mp_loader import load_mediapipe
+
+log = logging.getLogger("handplay")
+MODEL = Path(__file__).resolve().parent.parent / "models" / "hand_landmarker.task"
+TRACK_WIDTH = 1280   # the model looks at small crops, so more pixels only cost time
+JPEG_QUALITY = 90
+RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080), "4k": (3840, 2160)}
+WARM_SECONDS = 25     # how long the camera waits for the first page before closing
+SWAP = {"Left": "Right", "Right": "Left"}
+
+
+def encode(frame: np.ndarray) -> bytes:
+    return cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])[1].tobytes()
+
+
+class HandIdentity:
+    """Keeps a stable id and its own smoothing filter for each hand between frames."""
+
+    def __init__(self):
+        self.known: dict[int, dict] = {}
+        self.next_id = 1
+
+    def assign(self, hands: list[tuple[str, np.ndarray, np.ndarray]], t: float):
+        self.known = {k: v for k, v in self.known.items() if t - v["t"] < 0.4}
+        free, out = dict(self.known), []
+        for label, image, world in hands:
+            wrist = image[0, :2]
+            best = min(free, key=lambda k: np.linalg.norm(free[k]["wrist"] - wrist), default=None)
+            if best is None or np.linalg.norm(free[best]["wrist"] - wrist) > 0.3:
+                best = self.next_id
+                self.next_id += 1
+                self.known[best] = {"image": OneEuro(), "world": OneEuro(1.5, 20.0)}
+            else:
+                free.pop(best)
+            entry = self.known[best]
+            entry.update(wrist=wrist.copy(), t=t)
+            out.append((best, label, entry["image"](image, t), entry["world"](world, t)))
+        return out
+
+
+class Pipeline:
+    def __init__(self, camera: int = 0, demo: bool = False, resolution: str = "1080p"):
+        self.camera_index, self.demo = camera, demo
+        self.size = RESOLUTIONS[resolution]
+        self.listeners: set[Callable[[bytes], None]] = set()
+        self.lock = threading.Lock()
+        self.active = threading.Event()
+        self.stopping = threading.Event()
+        self.frame_ready = threading.Condition()
+        self.frame: tuple[int, float, np.ndarray] | None = None
+        self.status, self.message = "starting", "Starting the camera"
+        self.ready = threading.Event()          # set once a tracker has loaded its model
+        self.publish_lock = threading.Lock()    # guards everything on the next two lines
+        self.identity, self.published = HandIdentity(), 0
+        self.last_t, self.fps = 0.0, 0.0
+        self.taken = 0                          # newest frame a tracker took; guarded by frame_ready
+        cores = os.cpu_count() or 2
+        trackers = 1 if demo or cores < 4 else 2 if cores < 8 else 3
+        self.encoder = ThreadPoolExecutor(2, thread_name_prefix="encoder")
+        self.threads = [
+            threading.Thread(target=self._guard, args=(self._capture,), name="capture", daemon=True),
+            *(threading.Thread(target=self._guard, args=(self._track,), name=f"tracking-{n + 1}", daemon=True)
+              for n in range(trackers)),
+        ]
+
+    # -- lifecycle ---------------------------------------------------------
+    def start(self):
+        if not self.demo:   # open the camera while the browser is still starting
+            self.active.set()
+            timer = threading.Timer(WARM_SECONDS, self._rest_if_unused)
+            timer.daemon = True
+            timer.start()
+        for thread in self.threads:
+            thread.start()
+
+    def _rest_if_unused(self):
+        with self.lock:
+            if not self.listeners and not self.stopping.is_set():
+                self.active.clear()
+
+    def stop(self):
+        self.stopping.set()
+        self.active.set()
+        with self.frame_ready:
+            self.frame_ready.notify_all()
+        for thread in self.threads:
+            thread.join(timeout=3)
+        self.encoder.shutdown(wait=False)
+
+    def subscribe(self, listener: Callable[[bytes], None]):
+        with self.lock:
+            self.listeners.add(listener)
+            self.active.set()
+
+    def unsubscribe(self, listener: Callable[[bytes], None]):
+        with self.lock:
+            self.listeners.discard(listener)
+        self._rest_if_unused()
+
+    def _guard(self, work):
+        try:
+            work()
+        except Exception as error:  # report it on the page instead of dying silently
+            log.exception("The %s worker stopped", threading.current_thread().name)
+            self.status = "error"
+            self.message = f"The {threading.current_thread().name} worker stopped: {error}"
+            while not self.stopping.wait(1):
+                self._publish({}, b"")
+
+    def _publish(self, data: dict, jpeg: bytes):
+        """One message holds both results, so the skeleton always matches the picture."""
+        head = json.dumps({"status": self.status, "message": self.message, **data}).encode()
+        packet = struct.pack("<I", len(head)) + head + jpeg
+        with self.lock:
+            listeners = list(self.listeners)
+        for listener in listeners:
+            listener(packet)
+
+    def _problem(self, message: str):
+        self.status, self.message = "camera_error", message
+        self._publish({}, b"")
+
+    # -- capture thread ----------------------------------------------------
+    def _open(self):
+        backends = (cv2.CAP_MSMF, cv2.CAP_DSHOW) if sys.platform == "win32" else (cv2.CAP_ANY,)
+        for backend in backends:
+            cap = cv2.VideoCapture(self.camera_index, backend)
+            if cap.isOpened():
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.size[0])  # a camera gives its best if it has less
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.size[1])
+                cap.set(cv2.CAP_PROP_FPS, 30)
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                if cap.read()[0]:
+                    return cap
+            cap.release()
+        return None
+
+    def _capture(self):
+        seq = 0
+        while not self.stopping.is_set():
+            self.active.wait()
+            if self.stopping.is_set():
+                return
+            cap = None
+            if not self.demo:
+                self.status, self.message = "starting", "Starting the camera"
+                self._publish({}, b"")
+                cap = self._open()
+                if cap is None:
+                    self._problem(f"Camera {self.camera_index} could not be opened. Close other apps "
+                                  "that use it and check Windows camera privacy settings.")
+                    self.stopping.wait(2)
+                    continue
+            misses = 0
+            try:
+                while self.active.is_set() and not self.stopping.is_set():
+                    if self.demo:
+                        time.sleep(1 / 30)
+                        frame = demo_frame(960, 540, time.perf_counter())
+                    else:
+                        ok, frame = cap.read()
+                        if not ok:
+                            misses += 1
+                            if misses > 30:
+                                self._problem("The camera stopped sending pictures. Reconnecting.")
+                                break
+                            time.sleep(0.02)
+                            continue
+                        misses = 0
+                        frame = cv2.flip(frame, 1)
+                    seq += 1
+                    with self.frame_ready:
+                        self.frame = (seq, time.perf_counter(), frame)
+                        self.frame_ready.notify_all()
+                    if not self.ready.is_set():
+                        picture = encode(frame)
+                        with self.publish_lock:
+                            if seq > self.published:
+                                self.published = seq
+                                self._send_frame(seq, time.perf_counter(), frame, picture, [], 0)
+            finally:
+                if cap is not None:
+                    cap.release()
+                self.frame = None
+
+    # -- tracking thread ---------------------------------------------------
+    def _make_detector(self):
+        if self.demo:
+            return lambda frame, t: demo_hands(t, frame.shape[1] / frame.shape[0])
+
+        mp, tasks, vision = load_mediapipe()
+        landmarker = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
+            base_options=tasks.BaseOptions(model_asset_buffer=MODEL.read_bytes()),
+            running_mode=vision.RunningMode.VIDEO,
+            num_hands=2,
+            min_hand_detection_confidence=0.45,
+            min_hand_presence_confidence=0.45,
+            min_tracking_confidence=0.45,
+        ))
+        to_array = lambda marks: np.array([(m.x, m.y, m.z) for m in marks], dtype=float)
+
+        def detect(frame, t):
+            h, w = frame.shape[:2]
+            if w > TRACK_WIDTH:
+                frame = cv2.resize(frame, (TRACK_WIDTH, round(h * TRACK_WIDTH / w)),
+                                   interpolation=cv2.INTER_AREA)
+            image = mp.Image(image_format=mp.ImageFormat.SRGB,
+                             data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            r = landmarker.detect_for_video(image, int(t * 1000))
+            # Frames are mirrored like a selfie, which makes the model swap left and right.
+            return [(SWAP[side[0].category_name], to_array(marks), to_array(world))
+                    for side, marks, world in
+                    zip(r.handedness, r.hand_landmarks, r.hand_world_landmarks)]
+
+        return detect
+
+    def _track(self):
+        detect = self._make_detector()
+        self.ready.set()
+        while not self.stopping.is_set():
+            with self.frame_ready:
+                self.frame_ready.wait_for(
+                    lambda: self.stopping.is_set() or (self.frame and self.frame[0] > self.taken),
+                    timeout=1)
+                current = self.frame
+                if self.stopping.is_set() or current is None or current[0] <= self.taken:
+                    continue
+                self.taken = current[0]
+            seq, t, frame = current
+            jpeg = self.encoder.submit(encode, frame)
+            began = time.perf_counter()
+            found = detect(frame, t)
+            took = (time.perf_counter() - began) * 1000
+            picture = jpeg.result()
+            with self.publish_lock:
+                if seq <= self.published:   # a newer frame overtook this one
+                    continue
+                self.published = seq
+                hands = [{"id": key, **analyze(image, world, label)}
+                         for key, label, image, world in self.identity.assign(found, t)]
+                self._send_frame(seq, t, frame, picture, hands, took)
+
+    def _send_frame(self, seq, t, frame, picture, hands, took):
+        if self.last_t:
+            self.fps = self.fps * 0.9 + 0.1 / max(t - self.last_t, 1e-3)
+        self.last_t = t
+        self.status, self.message = "ok", ""
+        h, w = frame.shape[:2]
+        self._publish({"seq": seq, "w": w, "h": h, "fps": round(self.fps, 1), "ms": round(took, 1),
+                       "demo": self.demo, "tracking": self.ready.is_set(), "hands": hands}, picture)

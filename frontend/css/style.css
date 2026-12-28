@@ -1,0 +1,91 @@
+@font-face { font-family: Dela; src: url(../fonts/DelaGothicOne.woff2) format("woff2"); font-display: block; }
+@font-face { font-family: Zen; src: url(../fonts/ZenKakuGothicNew-Medium.woff2) format("woff2"); font-weight: 500; unicode-range: U+20-7E, U+A0, U+2010-2026; }
+@font-face { font-family: Zen; src: url(../fonts/ZenKakuGothicNew-Bold.woff2) format("woff2"); font-weight: 700; unicode-range: U+20-7E, U+A0, U+2010-2026; }
+
+:root {
+  --key: #1d1712;      /* the black plate */
+  --paper: #ffffff;
+  --vermilion: #d8391a; --mustard: #f6b81a; --green: #0b6549; --blue: #2747b0; --pink: #f8a9be; --ice: #94c9ec;
+  --display: Dela, "Arial Black", Impact, sans-serif;
+  --body: Zen, "Segoe UI", "Helvetica Neue", sans-serif;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body { background: var(--key); color: var(--key); font: 500 17px/1.4 var(--body); overflow: hidden; }
+button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
+#stage { position: fixed; inset: 0; width: 100%; height: 100%; }
+:focus-visible { outline: 4px solid var(--key); outline-offset: -10px; box-shadow: inset 0 0 0 6px var(--paper); }
+
+/* ---- the label sheet ---- */
+#menu { position: fixed; inset: 0; display: grid; overflow-y: auto;
+  grid-template-columns: repeat(6, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr));
+  grid-template-areas: "mirror mirror anime anime fruit synth" "mirror mirror space rps fruit synth" "lab lab draw draw hockey hockey"; }
+#mirror { grid-area: mirror; position: relative; display: flex; flex-direction: column; justify-content: space-between;
+  padding: clamp(14px, 2.2vw, 34px); padding-bottom: 60px; color: var(--paper); min-height: 0; text-shadow: 0 0 14px #1d1712b0, 0 0 3px #1d1712; }
+h1 { font: 400 clamp(40px, 5.3vw, 104px)/.9 var(--display); letter-spacing: -.045em; margin-left: -.04em; }
+#tip { max-width: 27em; font-weight: 700; font-size: clamp(16px, 1.25vw, 21px); line-height: 1.3; }
+
+.label { position: relative; overflow: hidden; text-align: left; background: var(--bg); color: var(--fg); min-width: 0; min-height: 0; }
+.label canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.label strong { position: absolute; left: clamp(12px, 1.2vw, 20px); top: clamp(10px, 1.1vw, 18px); right: 8px; font: 400 clamp(21px, 2.05vw, 40px)/.98 var(--display); letter-spacing: -.02em; }
+.label span { position: absolute; left: 0; bottom: 0; max-width: min(15.5em, 88%); padding: 9px 14px clamp(10px, 1.1vw, 18px) clamp(12px, 1.2vw, 20px); background: var(--bg); font-weight: 700; font-size: clamp(14px, 1.05vw, 18px); line-height: 1.22; }
+.label[style*="anime"] strong { max-width: 5em; }
+.label:is([style*="fruit"], [style*="synth"], [style*="space"], [style*="rps"]) span { max-width: none; right: 0; }
+.label em { display: block; font-style: normal; }
+/* Aiming at a label prints a second frame around it, filling up as you hold. */
+.label::after { content: ""; position: absolute; inset: 0; pointer-events: none; border: 0 solid var(--fg); transition: border-width .12s; }
+.label:hover::after, .label.aimed::after { border-width: 9px; }
+.label i { position: absolute; left: 0; bottom: 0; height: 16px; width: 100%; background: var(--fg); transform: scaleX(var(--fill, 0)); transform-origin: left; }
+
+/* ---- while playing ---- */
+#topbar { position: fixed; inset: 0 0 auto; display: flex; align-items: flex-start; pointer-events: none; }
+#topbar button { pointer-events: auto; min-height: 68px; padding: 0 26px; background: var(--paper); font-weight: 700; font-size: 18px; }
+#back { background: var(--key) !important; color: var(--paper); min-width: 128px; }
+#topbar button:hover, #topbar button.aimed { background: var(--mustard) !important; color: var(--key); }
+#hud { display: flex; }
+#hud div { background: var(--paper); height: 68px; padding: 9px 22px 0 18px; display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+#hud div:first-child { background: var(--mustard); }
+#hud dt { font-weight: 700; font-size: 14px; line-height: 1.1; }
+#hud dd { font: 400 32px/1.05 var(--display); min-width: 1.3em; }
+#tools { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; }
+#tools .swatch { width: 68px; padding: 0; background: var(--ink) !important; }
+#tools .swatch[aria-pressed=true] { box-shadow: inset 0 0 0 7px var(--key), inset 0 0 0 11px var(--paper); }
+#tools .swatch.aimed, #tools .swatch:hover { box-shadow: inset 0 0 0 7px var(--mustard); }
+#hint { position: fixed; bottom: 0; right: 0; max-width: min(760px, 72vw); padding: 13px 20px; background: var(--key); color: var(--paper); font-weight: 700; pointer-events: none; }
+#hint:empty { display: none; }
+#status { position: fixed; left: 0; bottom: 0; height: 46px; display: flex; align-items: center; color: var(--paper); font-size: 14px; font-variant-numeric: tabular-nums; pointer-events: none; }
+#mute { pointer-events: auto; height: 46px; padding: 0 18px; background: var(--key); font-weight: 700; font-size: 15px; }
+#mute.aimed, #mute:hover { background: var(--mustard); color: var(--key); }
+#stats { padding: 0 14px; text-shadow: 0 0 5px var(--key), 0 0 2px var(--key); }
+body.menu #status { position: fixed; top: calc(66.667vh - 46px); bottom: auto; }
+
+/* ---- how to play / results ---- */
+#dialog { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(680px, 94vw); max-height: 92vh; overflow: auto; background: var(--paper); }
+#dialog-head { position: relative; height: clamp(130px, 27vh, 230px); background: var(--bg); color: var(--fg); overflow: hidden; }
+#dialog-head canvas { position: absolute; right: 0; top: 0; width: 52%; height: 100%; }
+#dialog h2 { position: absolute; left: 28px; top: 22px; max-width: 44%; font: 400 clamp(25px, 4.4vw, 44px)/.96 var(--display); letter-spacing: -.03em; }
+#dialog-body { padding: 24px 28px 28px; font-size: 18px; }
+#dialog ul { list-style: none; display: grid; gap: 9px; }
+#dialog .big { font: 400 92px/1 var(--display); letter-spacing: -.04em; margin-bottom: 6px; }
+#dialog-buttons { display: grid; grid-template-columns: 2fr 1fr; }
+#dialog-buttons button { min-height: 92px; font: 400 27px/1 var(--display); background: var(--mustard); }
+#dialog-buttons button + button { background: var(--key); color: var(--paper); }
+#dialog-buttons button:hover, #dialog-buttons button.aimed { box-shadow: inset 0 0 0 8px currentColor; }
+
+#notice { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(620px, 90vw); padding: 24px 30px; background: var(--mustard); font: 400 25px/1.2 var(--display); }
+#cursors b { position: fixed; left: -30px; top: -30px; width: 60px; height: 60px; pointer-events: none; border-radius: 50%;
+  background: conic-gradient(var(--vermilion) calc(var(--fill, 0) * 1turn), var(--paper) 0); border: 4px solid var(--key);
+  mask: radial-gradient(circle, #000 7px, #0000 8px 15px, #000 16px); }
+
+@media (max-width: 860px) {
+  body { font-size: 16px; }
+  #menu { grid-template-columns: 1fr 1fr; grid-template-rows: 46vh 190px 260px 210px 190px 190px 190px;
+    grid-template-areas: "mirror mirror" "anime anime" "fruit synth" "space rps" "lab lab" "draw draw" "hockey hockey"; }
+  .label strong { font-size: 24px; }
+  body.menu #status { display: none; }
+  #topbar { flex-wrap: wrap; } #topbar button { min-height: 54px; padding: 0 16px; } #back { min-width: 0; }
+  #hud div { height: 54px; padding: 6px 12px 0; } #hud dd { font-size: 24px; } #tools .swatch { width: 46px; }
+  #hint { bottom: 46px; max-width: 100vw; } #dialog .big { font-size: 68px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

@@ -1,0 +1,23 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Created when the app runs
+data/
+models/*.task
+*.log
+
+# Secrets and local settings
+.env
+.env.*
+.claude/settings.local.json
+
+# Editors and systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
