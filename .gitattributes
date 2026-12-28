@@ -2,3 +2,8 @@
 *.bat text eol=crlf
 *.woff2 binary
 *.png binary
+*.jpg binary
+*.webp binary
+*.glb binary
+*.hdr binary
+frontend/vendor/** linguist-vendored
