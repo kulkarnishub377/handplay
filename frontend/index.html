@@ -3,12 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Handplay</title>
+  <title>Handplay: hand gesture games for your webcam</title>
+  <meta name="description" content="Handplay is a free arcade of 12 webcam games you control with your hands, face and body. Built with Python, MediaPipe, OpenCV, FastAPI and Three.js. Everything runs on your own computer.">
+  <meta name="keywords" content="hand gesture games, webcam games, hand tracking, MediaPipe, OpenCV, Python, FastAPI, Three.js, WebGL, face masks, computer vision project">
+  <meta name="author" content="kulkarnishub377">
+  <meta name="theme-color" content="#1d1712">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Handplay: hand gesture games for your webcam">
+  <meta property="og:description" content="Twelve webcam games you play with your hands, face and body. Python, MediaPipe and Three.js, on your own computer.">
+  <meta property="og:url" content="https://github.com/kulkarnishub377/handplay">
+  <meta property="og:image" content="https://raw.githubusercontent.com/kulkarnishub377/handplay/main/docs/menu.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Handplay","applicationCategory":"GameApplication","operatingSystem":"Windows, Linux","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"url":"https://github.com/kulkarnishub377/handplay","description":"Free arcade of 12 webcam games controlled by hand gestures, face and body pose, built with Python, MediaPipe, OpenCV, FastAPI and Three.js."}</script>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path fill='%23d8391a' d='M0 0h32v32H0z'/><path d='M10 27V14m4 0V5m4 9V4m4 10V7M10 20h12' stroke='%23fff' stroke-width='4' stroke-linecap='round'/></svg>">
   <link rel="preload" href="fonts/DelaGothicOne.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
 </head>
-<body>
+<body class="menu">
+  <canvas id="gl" aria-hidden="true"></canvas>
   <canvas id="stage" aria-label="Camera view and game"></canvas>
 
   <main id="menu">
@@ -21,6 +34,7 @@
   <section id="play" hidden>
     <div id="topbar">
       <button id="back" data-hand type="button">Menu</button>
+      <button id="help" data-hand type="button">How to play</button>
       <dl id="hud"></dl>
       <div id="tools"></div>
     </div>
@@ -28,7 +42,7 @@
   </section>
 
   <section id="dialog" role="dialog" aria-labelledby="dialog-title" hidden>
-    <div id="dialog-head"><canvas aria-hidden="true"></canvas><h2 id="dialog-title"></h2></div>
+    <div id="dialog-head"><img alt="" id="dialog-art"><h2 id="dialog-title"></h2><p id="dialog-goal"></p></div>
     <div id="dialog-body"></div>
     <div id="dialog-buttons"></div>
   </section>
@@ -36,6 +50,7 @@
   <p id="notice" role="status" hidden></p>
   <footer id="status">
     <button id="mute" data-hand type="button" aria-pressed="false">Sound on</button>
+    <button id="full" data-hand type="button">Full screen</button>
     <span id="stats"></span>
   </footer>
   <div id="cursors" aria-hidden="true"></div>
