@@ -3,35 +3,70 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import socket
 import sys
 import threading
 import time
 import urllib.request
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+# Must be set before OpenCV loads: without it the Windows camera driver can take ~10 s to open.
+os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 ROOT = Path(__file__).resolve().parent
-MODEL = ROOT / "models" / "hand_landmarker.task"
-MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
-             "hand_landmarker/float16/1/hand_landmarker.task")
-MODEL_SHA256 = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
+MODELS = ROOT / "models"
+SOURCE = "https://storage.googleapis.com/mediapipe-models/"
+# file name: (address, checksum)
+FILES = {
+    "hand_landmarker.task": (
+        "hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+        "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"),
+    "face_landmarker.task": (
+        "face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+        "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"),
+    "pose_landmarker_full.task": (
+        "pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task",
+        "5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1"),
+    "selfie_segmenter.tflite": (
+        "image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite",
+        "191ac9529ae506ee0beefa6b2c945a172dab9d07d1e802a290a4e4038226658b"),
+}
 
 
-def ensure_model():
-    if MODEL.exists() and hashlib.sha256(MODEL.read_bytes()).hexdigest() == MODEL_SHA256:
-        return
-    print("Downloading the hand tracking model (7.8 MB)...")
+def is_good(name: str) -> bool:
+    path = MODELS / name
+    return path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() == FILES[name][1]
+
+
+def fetch(name: str) -> str:
+    """Downloads one model. Returns an error message, or nothing if it worked."""
+    address, checksum = FILES[name]
     try:
-        with urllib.request.urlopen(MODEL_URL, timeout=60) as response:
+        with urllib.request.urlopen(SOURCE + address, timeout=60) as response:
             data = response.read()
     except OSError as error:
-        sys.exit(f"Could not download the model: {error}\nDownload it by hand from\n  {MODEL_URL}"
-                 f"\nand save it as\n  {MODEL}")
-    if hashlib.sha256(data).hexdigest() != MODEL_SHA256:
-        sys.exit("The downloaded model is damaged or has changed, so it was not saved.")
-    MODEL.parent.mkdir(exist_ok=True)
-    MODEL.write_bytes(data)
+        return f"{name}: {error}\n  Download it by hand from {SOURCE + address}\n  and save it in {MODELS}"
+    if hashlib.sha256(data).hexdigest() != checksum:
+        return f"{name}: the download is damaged or has changed, so it was not saved."
+    (MODELS / name).write_bytes(data)
+    return ""
+
+
+def ensure_models():
+    missing = [name for name in FILES if not is_good(name)]
+    if not missing:
+        return
+    print(f"Downloading {len(missing)} AI model(s), about 21 MB in all...", flush=True)
+    MODELS.mkdir(exist_ok=True)
+    with ThreadPoolExecutor(len(missing)) as pool:
+        problems = [p for p in pool.map(fetch, missing) if p]
+    if problems:
+        message = "Some models could not be downloaded:\n" + "\n".join(problems)
+        if not is_good("hand_landmarker.task"):
+            sys.exit(message)
+        print(message + "\nThe games that need them will not work.", flush=True)
 
 
 def port_is_free(port: int) -> bool:
@@ -81,7 +116,7 @@ def main():
         sys.exit(f"Missing library: {error.name}\nRun:  python -m pip install -r requirements.txt")
 
     if not args.demo:
-        ensure_model()
+        ensure_models()
     port = next((p for p in range(args.port, args.port + 20) if port_is_free(p)), None)
     if port is None:
         sys.exit(f"No free port between {args.port} and {args.port + 19}.")
@@ -91,6 +126,9 @@ def main():
         threading.Thread(target=open_when_ready, args=(url, port), daemon=True).start()
     uvicorn.run(create_app(args.camera, args.demo, args.resolution), host="127.0.0.1", port=port,
                 log_level="warning", timeout_graceful_shutdown=2)
+    # Everything is saved and closed by now. Leaving at once skips MediaPipe's noisy clean-up.
+    sys.stdout.flush()
+    os._exit(0)
 
 
 if __name__ == "__main__":

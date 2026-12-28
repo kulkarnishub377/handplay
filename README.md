@@ -1,6 +1,6 @@
 # Handplay
 
-Eight games and tools you control with your hands and a webcam. Python tracks your hands with OpenCV and MediaPipe; the browser draws everything in plain HTML, CSS and JavaScript.
+Twelve games and tools you play with your hands, face and body through a webcam. Python runs four AI models with OpenCV and MediaPipe; the browser draws everything in plain HTML, CSS and JavaScript.
 
 ![The menu](docs/menu.png)
 
@@ -18,7 +18,7 @@ python -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt        # macOS, Linux
 ```
 
-Then run `run.py` with that same Python. It downloads the hand model once (7.8 MB) and opens the page.
+Then run `run.py` with that same Python. It downloads the AI models once (about 21 MB) and opens the page.
 
 | Option | What it does |
 | --- | --- |
@@ -32,6 +32,10 @@ Then run `run.py` with that same Python. It downloads the hand model once (7.8 M
 
 | Name | How you play |
 | --- | --- |
+| Shadow Clones | Hold up two fingers to fill the screen with copies of yourself; change the backdrop |
+| Mask Theatre | Fox, oni, cat, robot, devil and hacker masks copy your blinks, brows and mouth; wipe a hand across your face to switch |
+| Snack Catch | Catch falling food with your real mouth, and avoid the chillies |
+| Strike a Pose | Match the figure with both arms before time runs out |
 | Fruit Slice | Swipe your index finger through the fruit and avoid the bombs |
 | Air Hockey | Your palm is the mallet; one player, or two with a hand on each side |
 | Space Shooter | Fly with your palm, tilt to aim, make a fist for the shield |
@@ -43,23 +47,34 @@ Then run `run.py` with that same Python. It downloads the hand model once (7.8 M
 
 To press any button by hand, point at it and hold for about a second. In menus you can also pinch. The mouse works everywhere, and Esc returns to the menu.
 
+## AI models
+
+| Model | Gives | Used by |
+| --- | --- | --- |
+| Hand Landmarker | 21 points per hand | Everything |
+| Face Landmarker | 478 points and expressions | Mask Theatre, Snack Catch |
+| Pose Landmarker (full) | 33 body points | Strike a Pose |
+| Selfie Segmenter | Cuts the person out of the picture | Shadow Clones |
+
 ## How it works
 
 ```
 webcam -> capture thread -> 1 to 3 tracking threads (MediaPipe, angles, gestures) -> WebSocket -> browser
                          -> 2 encoder threads (JPEG) ------------------------------^
+                         -> face, body and cut-out models, a thread each, only when a game needs them
                             score thread -> data/scores.json
 ```
 
 | Path | Contents |
 | --- | --- |
 | `backend/pipeline.py` | Camera, tracking and encoding workers |
+| `backend/extras.py` | Face, body and person cut-out models |
 | `backend/geometry.py` | Joint angles, hand tilt, gesture names, smoothing |
 | `backend/server.py` | Web server and WebSocket |
 | `frontend/js/games/` | One file per game |
 | `frontend/js/labels.js` | The drawn label art |
 
-To add a game, copy a file in `frontend/js/games/`, give it `update(dt)` and `draw(g)`, add it to `MODES` in `main.js`, then add its art in `labels.js` and its place in the menu grid in `style.css`.
+To add a game, copy a file in `frontend/js/games/`, give it `update(dt)` and `draw(g)`, list any extra models in `needs`, add it to `MODES` in `main.js`, then add its art in `labels.js` and its place in the menu grid in `style.css`.
 
 ## Privacy
 
@@ -82,4 +97,4 @@ GitHub Actions runs the same tests on Windows and Linux for every push to `main`
 
 ## Licences
 
-The bundled fonts, Dela Gothic One and Zen Kaku Gothic New, are subsets under the SIL Open Font License; see `frontend/fonts/`. The hand model is downloaded from Google's MediaPipe project.
+The bundled fonts, Dela Gothic One and Zen Kaku Gothic New, are subsets under the SIL Open Font License; see `frontend/fonts/`. The AI models are downloaded from Google's MediaPipe project.

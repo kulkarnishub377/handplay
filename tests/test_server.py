@@ -30,6 +30,7 @@ def test_stream_sends_hands_and_picture(client):
     assert head["status"] == "ok" and len(head["hands"]) == 2
     assert len(head["hands"][0]["pts"]) == 21
     assert packet[4 + size:][:2] == b"\xff\xd8"  # JPEG
+    assert len(packet) == 4 + size + head["jpeg"]
 
 
 def test_camera_only_runs_while_a_page_is_connected(client):
@@ -106,3 +107,19 @@ def test_several_trackers_publish_in_order():
     pipeline.stop()
     order = [head["seq"] for head in seen]
     assert len(order) > 10 and order == sorted(set(order))
+
+
+def test_page_chooses_the_extra_models(client):
+    extras = client.app.state.pipeline.extras
+    with client.websocket_connect("/ws", headers=ORIGIN) as ws:
+        for bad in ("nonsense", "[]", '{"need": 5}'):
+            ws.send_text(bad)
+        ws.send_json({"need": ["face", "../etc"]})
+        deadline = time.time() + 3
+        while extras.active != {"face"} and time.time() < deadline:
+            ws.receive_bytes()
+        assert extras.active == {"face"}
+    deadline = time.time() + 3
+    while extras.active and time.time() < deadline:
+        time.sleep(0.02)
+    assert not extras.active

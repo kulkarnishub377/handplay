@@ -118,5 +118,5 @@ class Space {
     if (this.banner) { g.globalAlpha = Math.min(1, this.banner); text(g, `Wave ${this.wave}`, w / 2, h * .36, 76); }
   }
 }
-export default { id: 'space', title: 'Space Shooter', blurb: 'Fly with your hand. Make a fist for the shield.', bg: '#1d1712', fg: '#ffffff', dim: 0.72,
+export default { id: 'space', title: 'Space Shooter', blurb: 'Fly by hand. A fist is your shield.', bg: '#1d1712', fg: '#ffffff', dim: 0.72,
   how: ['The ship follows your palm. Tilt your hand to aim the shots.', 'It fires by itself while your hand is open.', 'Make a fist for a shield that bounces shots back. It runs out, so save it.', 'Pickups: S for triple shot, E for shield energy, + for a life.'], create: env => new Space(env) };

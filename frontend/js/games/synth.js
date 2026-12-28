@@ -42,4 +42,4 @@ class Synth {
   }
   dispose() { for (const v of this.voices.values()) this.stop(v); this.voices.clear(); }
 }
-export default { id: 'synth', title: 'Air Strings', blurb: 'Play notes in the air with one or two hands.', bg: '#2747b0', fg: '#ffffff', dim: 0.4, create: env => new Synth(env) };
+export default { id: 'synth', title: 'Air Strings', blurb: 'Play notes in the air with your hands.', bg: '#2747b0', fg: '#ffffff', dim: 0.4, create: env => new Synth(env) };

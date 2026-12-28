@@ -12,6 +12,7 @@ export class HandFeed {
     this.frame = null;
     this.info = {};
     this.decoding = false;
+    this.face = []; this.pose = []; this.person = null; this.needs = [];
     this.connect();
     // Hidden page: disconnect, so Python turns the camera off.
     document.addEventListener('visibilitychange', () => {
@@ -24,12 +25,19 @@ export class HandFeed {
     clearTimeout(this.retry);
     const ws = this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
     ws.binaryType = 'arraybuffer';
+    ws.onopen = () => this.need(this.needs);
     ws.onmessage = e => this.receive(e.data);
     ws.onclose = () => {
       if (ws !== this.ws || document.hidden) return;
       this.onStatus({ status: 'offline', message: 'The Python server is not running. Start it with start.bat or python run.py.' });
       this.retry = setTimeout(() => this.connect(), 1500);
     };
+  }
+
+  // Asks Python to run the extra AI models a game uses.
+  need(names) {
+    this.needs = names; this.face = []; this.pose = []; this.person = null;
+    if (this.ws?.readyState === 1) this.ws.send(JSON.stringify({ need: names }));
   }
 
   async receive(buffer) {
@@ -39,13 +47,32 @@ export class HandFeed {
     if (head.status !== 'ok' || this.decoding) return;
     this.decoding = true;
     try {
-      const picture = await createImageBitmap(new Blob([new Uint8Array(buffer, 4 + size)], { type: 'image/jpeg' }));
+      const picture = await createImageBitmap(new Blob([new Uint8Array(buffer, 4 + size, head.jpeg)], { type: 'image/jpeg' }));
+      const mask = buffer.byteLength > 4 + size + head.jpeg && this.needs.includes('person')
+        ? await createImageBitmap(new Blob([new Uint8Array(buffer, 4 + size + head.jpeg)], { type: 'image/jpeg' })) : null;
+      if (mask) this.cutOut(picture, mask, head.seq);
+      this.face = this.needs.includes('face') && head.face || []; this.pose = this.needs.includes('pose') && head.pose || [];
       this.frame?.close();
       this.frame = picture;
       this.ingest(head);
     } catch (error) {
       console.warn('Skipped a damaged frame', error);
     } finally { this.decoding = false; }
+  }
+
+  // The mask arrives as a grey picture: turn grey into transparency and keep only the person.
+  cutOut(picture, mask, seq) {
+    const m = this.maskCanvas ||= document.createElement('canvas'), q = m.getContext('2d', { willReadFrequently: true });
+    if (m.width !== mask.width || m.height !== mask.height) { m.width = mask.width; m.height = mask.height; }
+    q.drawImage(mask, 0, 0); mask.close();
+    const data = q.getImageData(0, 0, m.width, m.height), d = data.data;
+    for (let i = 0; i < d.length; i += 4) d[i + 3] = d[i];
+    q.putImageData(data, 0, 0);
+    const c = this.cut ||= document.createElement('canvas'), g = c.getContext('2d');
+    if (c.width !== picture.width || c.height !== picture.height) { c.width = picture.width; c.height = picture.height; }
+    g.globalCompositeOperation = 'copy'; g.drawImage(m, 0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'source-in'; g.drawImage(picture, 0, 0);
+    c.seq = seq; this.person = c;
   }
 
   ingest(head) {

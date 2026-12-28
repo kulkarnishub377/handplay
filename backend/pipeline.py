@@ -3,6 +3,7 @@
   capture thread   - reads the webcam and always keeps only the newest frame
   tracking threads - each takes the next new frame, finds hands and works out angles
   encoder threads  - compress the same frame to JPEG while tracking runs
+  model threads    - face, body and person cut-out, one each, when a game needs them
 
 Tracking one frame takes longer than the gap between frames, so several trackers
 share the work. Results are published in order. Until the model has loaded, the
@@ -28,6 +29,7 @@ import cv2
 import numpy as np
 
 from .demo import demo_frame, demo_hands
+from .extras import Extras
 from .geometry import OneEuro, analyze
 from .mp_loader import load_mediapipe
 
@@ -35,6 +37,7 @@ log = logging.getLogger("handplay")
 MODEL = Path(__file__).resolve().parent.parent / "models" / "hand_landmarker.task"
 TRACK_WIDTH = 1280   # the model looks at small crops, so more pixels only cost time
 JPEG_QUALITY = 90
+SECOND_HAND_EVERY = 5
 RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080), "4k": (3840, 2160)}
 WARM_SECONDS = 25     # how long the camera waits for the first page before closing
 SWAP = {"Left": "Right", "Right": "Left"}
@@ -80,11 +83,13 @@ class Pipeline:
         self.frame_ready = threading.Condition()
         self.frame: tuple[int, float, np.ndarray] | None = None
         self.status, self.message = "starting", "Starting the camera"
+        self.extras = Extras()
         self.ready = threading.Event()          # set once a tracker has loaded its model
         self.publish_lock = threading.Lock()    # guards everything on the next two lines
         self.identity, self.published = HandIdentity(), 0
         self.last_t, self.fps = 0.0, 0.0
         self.taken = 0                          # newest frame a tracker took; guarded by frame_ready
+        self.hands_seen = self.looks = 0        # hints only, so trackers may race on them
         cores = os.cpu_count() or 2
         trackers = 1 if demo or cores < 4 else 2 if cores < 8 else 3
         self.encoder = ThreadPoolExecutor(2, thread_name_prefix="encoder")
@@ -117,6 +122,7 @@ class Pipeline:
         for thread in self.threads:
             thread.join(timeout=3)
         self.encoder.shutdown(wait=False)
+        self.extras.stop()
 
     def subscribe(self, listener: Callable[[bytes], None]):
         with self.lock:
@@ -138,10 +144,10 @@ class Pipeline:
             while not self.stopping.wait(1):
                 self._publish({}, b"")
 
-    def _publish(self, data: dict, jpeg: bytes):
-        """One message holds both results, so the skeleton always matches the picture."""
-        head = json.dumps({"status": self.status, "message": self.message, **data}).encode()
-        packet = struct.pack("<I", len(head)) + head + jpeg
+    def _publish(self, data: dict, jpeg: bytes, mask: bytes = b""):
+        """One message holds everything for a frame, so the drawing always matches the picture."""
+        head = json.dumps({"status": self.status, "message": self.message, "jpeg": len(jpeg), **data}).encode()
+        packet = struct.pack("<I", len(head)) + head + jpeg + mask
         with self.lock:
             listeners = list(self.listeners)
         for listener in listeners:
@@ -221,14 +227,19 @@ class Pipeline:
             return lambda frame, t: demo_hands(t, frame.shape[1] / frame.shape[0])
 
         mp, tasks, vision = load_mediapipe()
-        landmarker = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
-            base_options=tasks.BaseOptions(model_asset_buffer=MODEL.read_bytes()),
+        data = MODEL.read_bytes()
+        make = lambda hands: vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
+            base_options=tasks.BaseOptions(model_asset_buffer=data),
             running_mode=vision.RunningMode.VIDEO,
-            num_hands=2,
+            num_hands=hands,
             min_hand_detection_confidence=0.45,
             min_hand_presence_confidence=0.45,
             min_tracking_confidence=0.45,
         ))
+        # A two-hand tracker searches the whole picture again whenever it sees fewer than two,
+        # which doubles the work. So one hand is followed by a one-hand tracker, and the full
+        # one looks for a second hand every few frames.
+        single, double = make(1), make(2)
         to_array = lambda marks: np.array([(m.x, m.y, m.z) for m in marks], dtype=float)
 
         def detect(frame, t):
@@ -238,7 +249,11 @@ class Pipeline:
                                    interpolation=cv2.INTER_AREA)
             image = mp.Image(image_format=mp.ImageFormat.SRGB,
                              data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            r = landmarker.detect_for_video(image, int(t * 1000))
+            self.looks += 1
+            both = self.hands_seen >= 2 or self.looks % SECOND_HAND_EVERY == 0
+            r = (double if both else single).detect_for_video(image, int(t * 1000))
+            if both or not r.hand_landmarks:
+                self.hands_seen = len(r.hand_landmarks)
             # Frames are mirrored like a selfie, which makes the model swap left and right.
             return [(SWAP[side[0].category_name], to_array(marks), to_array(world))
                     for side, marks, world in
@@ -248,7 +263,11 @@ class Pipeline:
 
     def _track(self):
         detect = self._make_detector()
-        self.ready.set()
+        with self.lock:
+            first = not self.ready.is_set()
+            self.ready.set()
+        if first and not self.demo:
+            self.extras.load()   # in their own threads, so games that need them open at once
         while not self.stopping.is_set():
             with self.frame_ready:
                 self.frame_ready.wait_for(
@@ -258,25 +277,29 @@ class Pipeline:
                 if self.stopping.is_set() or current is None or current[0] <= self.taken:
                     continue
                 self.taken = current[0]
-            seq, t, frame = current
+                seq, t, frame = current
+                extras = {} if self.demo else self.extras.submit(frame, t)
             jpeg = self.encoder.submit(encode, frame)
             began = time.perf_counter()
             found = detect(frame, t)
             took = (time.perf_counter() - began) * 1000
             picture = jpeg.result()
+            more = {name: job.result() for name, job in extras.items()}
             with self.publish_lock:
                 if seq <= self.published:   # a newer frame overtook this one
                     continue
                 self.published = seq
                 hands = [{"id": key, **analyze(image, world, label)}
                          for key, label, image, world in self.identity.assign(found, t)]
-                self._send_frame(seq, t, frame, picture, hands, took)
+                self._send_frame(seq, t, frame, picture, hands, took, more)
 
-    def _send_frame(self, seq, t, frame, picture, hands, took):
+    def _send_frame(self, seq, t, frame, picture, hands, took, more=None):
         if self.last_t:
             self.fps = self.fps * 0.9 + 0.1 / max(t - self.last_t, 1e-3)
         self.last_t = t
         self.status, self.message = "ok", ""
+        more = more or {}
         h, w = frame.shape[:2]
         self._publish({"seq": seq, "w": w, "h": h, "fps": round(self.fps, 1), "ms": round(took, 1),
-                       "demo": self.demo, "tracking": self.ready.is_set(), "hands": hands}, picture)
+                       "demo": self.demo, "tracking": self.ready.is_set(), "hands": hands, "face": more.get("face"), "pose": more.get("pose"),
+                       "problem": self.extras.problem()}, picture, more.get("person") or b"")

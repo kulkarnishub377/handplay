@@ -7,13 +7,12 @@ __pycache__/
 
 # Created when the app runs
 data/
-models/*.task
+models/
 *.log
 
-# Secrets and local settings
+# Secrets
 .env
 .env.*
-.claude/settings.local.json
 
 # Editors and systems
 .vscode/

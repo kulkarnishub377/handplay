@@ -10,8 +10,13 @@ import anime from './games/anime.js';
 import lab from './games/lab.js';
 import draw from './games/draw.js';
 import synth from './games/synth.js';
+import clones from './games/clones.js';
+import masks from './games/masks.js';
+import snack from './games/snack.js';
+import poseGame from './games/pose.js';
 
-const MODES = [fruit, hockey, space, rps, anime, lab, draw, synth];
+const MODES = [clones, anime, masks, fruit, space, rps, snack, poseGame, hockey, lab, draw, synth];
+const MISSING = { hands: 'Show your hand to the camera.', face: 'Show your face to the camera.', pose: 'Step into the picture.' };
 const $ = id => document.getElementById(id);
 const canvas = $('stage'), g = canvas.getContext('2d');
 let W = 0, H = 0, mode = null, game = null, playing = false, best = {}, lost = 0, hudKey = '', session = 0;
@@ -28,7 +33,7 @@ addEventListener('resize', resize);
 // ---- connection status ----
 let problem = 'Connecting to the camera';
 const feed = new HandFeed(s => {
-  problem = s.status !== 'ok' ? s.message : s.tracking ? '' : 'Loading hand tracking';
+  problem = s.status !== 'ok' ? s.message : !s.tracking ? 'Loading hand tracking' : mode?.needs && s.demo ? 'This one needs a real webcam. Start the app without --demo.' : s.problem || '';
   if (s.status === 'ok') {
     const line = `${s.w}×${s.h}, ${s.fps.toFixed(0)} frames/s, tracking ${s.ms.toFixed(0)} ms, hands: ${s.hands.length}${s.demo ? ', demo' : ''}`;
     if ($('stats').textContent !== line) $('stats').textContent = line;
@@ -84,7 +89,9 @@ function el(tag, content, cls) {
 // ---- what every game can use ----
 const env = {
   get w() { return W; }, get h() { return H; },
-  get hands() { return feed.list; },
+  get hands() { return feed.list; }, get face() { return feed.face; }, get pose() { return feed.pose; }, get person() { return feed.person; },
+  fit: () => feed.fit(W, H),
+  at([x, y]) { const f = feed.fit(W, H); return { x: f.x + x * f.w, y: f.y + y * f.h }; },
   fx: new Particles(), sfx,
   hud(values) {
     const key = JSON.stringify(values);
@@ -142,6 +149,7 @@ function route() {
   $('dialog').hidden = true;
   $('menu').hidden = !!mode; document.body.classList.toggle('menu', !mode); $('play').hidden = !mode;
   document.title = mode ? `${mode.title} | Handplay` : 'Handplay';
+  feed.need(mode?.needs || []);
   if (!mode) return;
   $('dialog').style.cssText = `--bg: ${mode.bg}; --fg: ${mode.fg}`;
   $('hud').replaceChildren(); $('tools').replaceChildren(); env.hint(''); hudKey = '';
@@ -212,7 +220,8 @@ function loop(now) {
     g.restore();
   }
 
-  lost = feed.list.length ? 0 : lost + dt;
+  const watch = mode?.watch || 'hands';
+  lost = watch === 'none' || (watch === 'hands' ? feed.list : feed[watch]).length ? 0 : lost + dt;
   const waiting = playing && mode.how && lost > .8;   // timed games pause when no hand is visible
   if (game) {
     if (playing && !waiting && !problem) game.update(dt);
@@ -221,7 +230,7 @@ function loop(now) {
   }
   const tip = problem || TIP;
   if ($('tip').textContent !== tip) $('tip').textContent = tip;
-  notice((mode && problem) || (waiting ? 'Paused. Show your hand to the camera.' : ''));
+  notice((mode && problem) || (waiting ? `Paused. ${MISSING[watch]}` : ''));
   point(dt);
 }
 resize(); route(); requestAnimationFrame(loop);

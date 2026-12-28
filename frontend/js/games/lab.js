@@ -63,4 +63,4 @@ class Lab {
     if (this.run) this.dial(g); this.env.fx.draw(g);
   }
 }
-export default { id: 'lab', title: 'Angle Lab', blurb: 'See every joint angle live, and test your aim.', bg: '#0b6549', fg: '#ffffff', dim: 0.25, create: env => new Lab(env) };
+export default { id: 'lab', title: 'Angle Lab', blurb: 'See the angle of every finger joint.', bg: '#0b6549', fg: '#ffffff', dim: 0.25, create: env => new Lab(env) };

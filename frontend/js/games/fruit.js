@@ -114,5 +114,5 @@ class Fruit {
     for (const w of this.words) { g.globalAlpha = 1 - w.age; text(g, w.s, w.x, w.y - w.age * 60, 34, w.color); }
   }
 }
-export default { id: 'fruit', title: 'Fruit Slice', blurb: 'Swipe fast through the fruit. Leave the bombs.', bg: '#d8391a', fg: '#ffffff', dim: 0.22,
+export default { id: 'fruit', title: 'Fruit Slice', blurb: 'Swipe through the fruit, not the bombs.', bg: '#d8391a', fg: '#ffffff', dim: 0.22,
   how: ['Your index fingertip is the blade. Swipe quickly to cut.', 'Cut three or more in one swipe for a bonus.', 'You lose a life for each fruit that falls. A bomb ends the game.'], create: env => new Fruit(env) };

@@ -34,8 +34,8 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 libegl1 libgles2
       - run: python -m pip install -r requirements-dev.txt
-      - name: Download and verify the hand model
-        run: python -c "import run; run.ensure_model()"
+      - name: Download and verify the models
+        run: python -c "import run; run.ensure_models()"
       - run: python -m pytest -q
 
   frontend:

@@ -52,5 +52,5 @@ class RPS {
     this.env.fx.draw(g);
   }
 }
-export default { id: 'rps', title: 'Rock Paper Scissors', blurb: 'First to three rounds against the computer.', bg: '#f6b81a', fg: '#1d1712', dim: 0.2,
+export default { id: 'rps', title: 'Rock Paper Scissors', blurb: 'First to three rounds beats the computer.', bg: '#f6b81a', fg: '#1d1712', dim: 0.2,
   how: ['Wait for the count, then hold your move when you see "Show!".', 'Fist is rock, open hand is paper, two fingers is scissors.', 'The computer picks at random. Winning streaks score more.'], create: env => new RPS(env) };

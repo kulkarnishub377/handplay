@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -20,7 +21,7 @@ LOCAL_HOSTS = ["127.0.0.1", "localhost"]
 
 
 class ScoreIn(BaseModel):
-    game: Literal["fruit", "space", "rps", "lab"]
+    game: Literal["fruit", "space", "rps", "lab", "snack", "pose"]
     score: int = Field(ge=0, le=10_000_000)
 
 
@@ -33,7 +34,7 @@ def same_origin(ws: WebSocket) -> bool:
 def create_app(camera: int = 0, demo: bool = False, resolution: str = "1080p",
                scores_path: Path | None = None) -> FastAPI:
     pipeline = Pipeline(camera, demo, resolution)
-    scores = ScoreStore(scores_path or ROOT / "data" / "scores.json")
+    scores = ScoreStore(scores_path or ROOT / "data" / ("demo-scores.json" if demo else "scores.json"))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -84,8 +85,12 @@ def create_app(camera: int = 0, demo: bool = False, resolution: str = "1080p",
                 await ws.send_bytes(latest[0])
 
         async def receive():
-            while True:
-                await ws.receive_text()
+            while True:   # the page says which extra models its current game needs
+                try:
+                    needs = json.loads(await ws.receive_text())["need"]
+                    pipeline.extras.want(listener, [str(name) for name in needs])
+                except (ValueError, KeyError, TypeError):
+                    continue
 
         pipeline.subscribe(listener)
         tasks = [asyncio.create_task(send()), asyncio.create_task(receive())]
@@ -96,10 +101,11 @@ def create_app(camera: int = 0, demo: bool = False, resolution: str = "1080p",
                 if error and not isinstance(error, (WebSocketDisconnect, RuntimeError)):
                     raise error
         finally:
+            pipeline.extras.want(listener, None)
             pipeline.unsubscribe(listener)
-            for task in tasks:
+            for task in tasks:   # no waiting here: this may itself be running because of a cancel
+                task.add_done_callback(lambda t: t.cancelled() or t.exception())
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
 
     app.mount("/", StaticFiles(directory=ROOT / "frontend", html=True), name="frontend")
     return app
