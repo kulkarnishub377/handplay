@@ -1,4 +1,4 @@
-"""Start Handplay:  python run.py  [--camera 1] [--resolution 4k] [--port 8000] [--demo] [--no-browser]"""
+"""Start Handplay:  python run.py  [--camera 1] [--resolution 4k] [--port 8000] [--demo] [--no-browser] [--verbose]"""
 from __future__ import annotations
 
 import argparse
@@ -12,6 +12,8 @@ import urllib.request
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from backend import quiet
 
 # Must be set before OpenCV loads: without it the Windows camera driver can take ~10 s to open.
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
@@ -104,8 +106,11 @@ def main():
                         help="highest video size to ask the camera for (default 1080p)")
     parser.add_argument("--demo", action="store_true", help="simulated hands, no webcam")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--verbose", action="store_true", help="show all of MediaPipe's console messages")
     args = parser.parse_args()
 
+    if not args.verbose:
+        quiet.install()  # before MediaPipe loads
     if not args.demo:
         # The tracking library is the slowest to load, so start on it before anything else.
         threading.Thread(target=preload_tracking, daemon=True).start()
@@ -128,6 +133,7 @@ def main():
                 log_level="warning", timeout_graceful_shutdown=2)
     # Everything is saved and closed by now. Leaving at once skips MediaPipe's noisy clean-up.
     sys.stdout.flush()
+    quiet.stop()
     os._exit(0)
 
 
