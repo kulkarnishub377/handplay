@@ -27,6 +27,14 @@ export function load(stage, name) {
     return scene;
   });
 }
+// Takes everything another game used off the graphics chip. The files stay in memory, so going back is quick.
+export function unload(keep) {
+  for (const [name, { value }] of cache) {
+    if (!value || keep.has(name) || name.endsWith('.hdr')) continue;
+    if (value.isTexture) value.dispose();
+    value.traverse?.(o => { o.geometry?.dispose(); for (const m of [].concat(o.material || [])) for (const k in m) if (m[k]?.isTexture) m[k].dispose(); });
+  }
+}
 export const got = name => { const v = cache.get(name)?.value; if (!v) throw new Error(`${name} was not loaded`); return v; };
 export const model = name => got(name).clone(true);
 

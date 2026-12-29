@@ -2,7 +2,7 @@ import { HandFeed } from './hands.js';
 import { drawHand, C, calm } from './fx.js';
 import { sfx, muted, setMuted } from './audio.js';
 import { Stage } from './gl/stage.js';
-import { load, got } from './gl/kit.js';
+import { load, got, unload } from './gl/kit.js';
 import { Guide } from './guide.js';
 import { HOWTO } from './howto.js';
 import fruit from './games/fruit.js';
@@ -207,14 +207,16 @@ async function prepare(m) {
     await Promise.all(names.map(n => load(stage, n).then(() => { if (run === session) button.style.setProperty('--load', (++done / count).toFixed(3)); })));
     if (run !== session) return;
     await document.fonts.load('40px Dela');
+    unload(new Set(names));
     await stage.warm(m.assets || []);
     if (run !== session) return;
-    const shown = guide; create(); guide = shown;
-    await stage.ready();
+    const shown = guide; create(); guide = shown; const mine = session;
+    await stage.ready(game.prime && (() => game.prime()));
+    if (mine !== session) return;
     button.disabled = false; button.textContent = 'Start'; button.style.removeProperty('--load'); button.focus({ preventScroll: true });
   } catch (error) {
     console.error(error);
-    if (run === session) { button.disabled = false; button.textContent = 'Try again'; button.onclick = () => prepare(m); }
+    if (mode === m && !playing) { button.disabled = false; button.textContent = 'Try again'; button.onclick = () => prepare(m); }
   }
 }
 function show(next) {
@@ -293,7 +295,7 @@ function loop(now) {
     stage.picture(feed.frame);
     let rect = env.fit();
     if (!mode) { const m = $('mirror').getBoundingClientRect(); rect = feed.fit(m.width, m.height); rect.x += m.x; rect.y += m.y; }
-    stage.render(dt, rect, mode ? game?.dim ?? mode.dim : 0); stage.pace(ms);
+    stage.render(dt, rect, mode ? game?.dim ?? mode.dim : 0); stage.pace(ms, feed.info.ms);
     if (!mode) {
       const m = $('mirror').getBoundingClientRect();
       g.save(); g.beginPath(); g.rect(m.x, m.y, m.width, m.height); g.clip();

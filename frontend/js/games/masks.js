@@ -90,6 +90,9 @@ class Masks {
     this.glow = new T.PointLight(0xff7a30, 0, 14, 1.7); s.add(this.glow); this.orbs = Array.from({ length: 5 }, () => { const h = halo('#58b6ff', 1.1, 5); h.visible = false; s.add(h); return h; }); env.stage.u.vignette.value = .55;
     this.tools(); env.hint('Pass your open hand across your face to change masks. Raise your brows, blink and open your mouth.');
   }
+  // One of each mask stays around, unseen: without it the graphics chip would build the mask's shader again at every change.
+  prime() { this.spare = MASKS.map((_, i) => new Worn(this.env, i)); return () => this.spare.forEach(w => this.env.scene.remove(w.o, ...w.eyes)); }
+  dispose() { this.spare?.forEach(w => w.dispose()); }
   tools() { this.env.tools(MASKS.map((m, i) => ({ label: m.label, image: `assets/thumbs/mask-${m.id}.webp`, on: i === this.first, action: () => { this.first = i; if (this.people[0]) this.change(this.people[0], i); this.mood(); this.tools(); } }))); }
   mood() { this.env.need(MASKS[this.first].mood === 'code' ? ['face', 'person'] : ['face']); }
   change(p, to) {

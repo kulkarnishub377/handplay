@@ -68,7 +68,7 @@ export class Stage {
       dim: { value: 0 }, bloomK: { value: .55 }, light: { value: 1.6 }, flash: { value: 0 }, vignette: { value: 0 }, hasCam: { value: 0 }, grain: { value: .012 }, time: { value: 0 }, split: { value: 0 },
       tint: { value: new T.Vector3(1, 1, 1) }, flashColor: { value: new T.Color(1, 1, 1) }, waves: { value: Array.from({ length: 4 }, () => new T.Vector4(0, 0, -1e4, 0)) }, lens: { value: new T.Vector4() } };
     this.final = pass(FINAL, u);
-    this.quality = 1; this.slow = 0; this.quick = 0; this.waves = []; this.time = 0; this.room = { level: .5, color: new T.Color(1, 1, 1), side: 0 };
+    this.quality = .8; this.slow = 0; this.quick = 0; this.waves = []; this.time = 0; this.room = { level: .5, color: new T.Color(1, 1, 1), side: 0 };
     this.probe = document.createElement('canvas'); this.probe.width = 16; this.probe.height = 9; this.probe2d = this.probe.getContext('2d', { willReadFrequently: true });
     this.reset();
   }
@@ -90,6 +90,7 @@ export class Stage {
   }
 
   resize(w, h, ratio) {
+    ratio = Math.min(ratio, Math.max(1, 1080 / h));
     this.w = w; this.h = h; this.ratio = ratio;
     this.renderer.setPixelRatio(ratio); this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
@@ -97,8 +98,9 @@ export class Stage {
   }
   targets() {
     this.target?.dispose(); this.mips?.forEach(m => { m[0].dispose(); m[1].dispose(); });
-    // At most 1440 lines of 3D: enough for any laptop screen, and it keeps the frame rate up.
-    const k = Math.min(this.ratio, 1440 / this.h) * this.quality, w = Math.max(64, Math.round(this.w * k)), h = Math.max(64, Math.round(this.h * k));
+    // At most 720 lines of 3D. On a laptop the graphics chip and the processor share their power, so more
+    // lines would slow the hand tracking down. The camera picture and the text stay sharp.
+    const k = Math.min(this.ratio, 720 / this.h) * this.quality, w = Math.max(64, Math.round(this.w * k)), h = Math.max(64, Math.round(this.h * k));
     this.target = new T.WebGLRenderTarget(w, h, { type: T.HalfFloatType, samples: 4 });
     this.mips = Array.from({ length: 6 }, (_, i) => [0, 1].map(() => new T.WebGLRenderTarget(Math.max(4, w >> (i + 1)), Math.max(4, h >> (i + 1)), { type: T.HalfFloatType, depthBuffer: false })));
     this.u.scene.value = this.target.texture;
@@ -169,16 +171,31 @@ export class Stage {
     for (const name of names) { const v = got(name); if (v.isTexture) seen.add(v); else if (v.traverse) { const c = v.clone(true); group.add(c); c.traverse(o => { for (const m of [].concat(o.material || [])) for (const k in m) if (m[k]?.isTexture) seen.add(m[k]); }); } }
     let n = 0; for (const t of seen) { if (t.isRenderTargetTexture) continue; this.renderer.initTexture(t); if (!(++n % 6)) await new Promise(r => setTimeout(r)); }
     this.scene.environment = this.env || null; this.renderer.setRenderTarget(this.target);
-    await this.renderer.compileAsync(group, this.camera, this.scene);
+    await this.renderer.compileAsync(group, this.camera, this.scene); this.props = group;
   }
-  async ready() { this.renderer.setRenderTarget(this.target); await this.renderer.compileAsync(this.scene, this.camera); }
+  // Draws everything a game may show once, unseen, and waits until the graphics chip has finished.
+  async ready(prime) {
+    const { renderer: r, scene, camera, props } = this, gl = r.getContext(), old = new Set(scene.children), undo = prime?.();
+    if (props) scene.add(props);
+    for (const o of scene.children) if (!old.has(o)) o.traverse(q => { if (!q.isLight) q.layers.set(1); });   // the player's camera only sees layer 0
+    try {
+      r.setRenderTarget(this.target); await r.compileAsync(scene, camera);
+      if (scene !== this.scene) return;
+      camera.layers.enable(1); r.setRenderTarget(this.target); r.render(scene, camera);
+    } finally { camera.layers.disable(1); if (props) scene.remove(props); this.props = null; undo?.(); }
+    const done = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), end = performance.now() + 8000; gl.flush();
+    while (gl.getSyncParameter(done, gl.SYNC_STATUS) !== gl.SIGNALED && performance.now() < end) await new Promise(k => setTimeout(k, 16));
+    gl.deleteSync(done);
+  }
 
   // Lowers the 3D resolution a little on slow graphics chips, and raises it again when there is room.
-  pace(ms) {
+  // Slow hand tracking counts as well: it needs the same power.
+  pace(ms, tracking = 0) {
     if (!this.used || ms > 200) return;
     this.mean = (this.mean || 16) + (ms - (this.mean || 16)) * .05;
-    this.slow = this.mean > 24 ? this.slow + ms : 0; this.quick = this.mean < 17.6 ? this.quick + ms : 0;
-    if (this.slow > 900 && this.quality > .5) { this.quality = Math.max(.5, this.quality * .82); this.limit = this.quality; this.slow = 0; this.mean = 17; this.targets(); }
+    this.busy = (this.busy || 20) + (tracking - (this.busy || 20)) * .02;
+    this.slow = this.mean > 24 || this.busy > 38 ? this.slow + ms : 0; this.quick = this.mean < 17.6 && this.busy < 24 ? this.quick + ms : 0;
+    if (this.slow > 900 && this.quality > .5) { this.quality = Math.max(.5, this.quality * .82); this.limit = this.quality; this.slow = 0; this.mean = 17; this.busy = 28; this.targets(); }
     else if (this.quick > 9000 && this.quality < Math.min(1, (this.limit || 1) * 1.1)) { this.quality = Math.min(1, this.quality * 1.1); this.quick = 0; this.targets(); }
   }
 }

@@ -9,8 +9,8 @@ const BLUE = '#3aa0ff', GOLD = '#ffb640', FIRE = '#ff7a24', ICE = '#9fdcff', VOI
 export const POWERS = [['Fist, then open', 'energy beam'], ['Open hand', 'spell circle'], ['Two fingers', 'lightning'], ['Rock sign', 'fire'], ['Three fingers', 'ice'], ['OK sign', 'wind sphere'], ['Finger gun', 'spirit shots'], ['One finger', 'light trail'], ['Call sign', 'thunder strike'], ['Thumb down', 'black hole'], ['Thumb up', 'petal storm'], ['Two open hands close', 'giant sphere'], ['Two fists', 'full power aura'], ['Open mouth', 'dragon breath']];
 
 const flat = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }';
-const beamMaterial = color => additive(shader({ side: T.DoubleSide, uniforms: { t: { value: 0 }, k: { value: 0 }, long: { value: 1 }, color: { value: hdr(color, 2.6) } }, vertexShader: flat,
-  fragmentShader: `varying vec2 vUv; uniform float t, k, long; uniform vec3 color; void main() { float y = abs(vUv.y - .5) * 2., x = vUv.x * long; float w = .34 + .07 * sin(t * 31. + x * 2.) + .12 * (fbm(vec3(x * 1.1 - t * 14., vUv.y * 3., t * 2.)) - .5); w *= mix(.35, 1., smoothstep(0., .9, x));
+const beamMaterial = color => additive(shader({ side: T.DoubleSide, uniforms: { t: { value: 0 }, k: { value: 0 }, span: { value: 1 }, color: { value: hdr(color, 2.6) } }, vertexShader: flat,
+  fragmentShader: `varying vec2 vUv; uniform float t, k, span; uniform vec3 color; void main() { float y = abs(vUv.y - .5) * 2., x = vUv.x * span; float w = .34 + .07 * sin(t * 31. + x * 2.) + .12 * (fbm(vec3(x * 1.1 - t * 14., vUv.y * 3., t * 2.)) - .5); w *= mix(.35, 1., smoothstep(0., .9, x));
     float core = smoothstep(w, w * .45, y), edge = pow(max(1. - y, 0.), 2.); float arcs = pow(1. - abs(fbm(vec3(x * 1.6 - t * 18., vUv.y * 5., t * 3.)) * 2. - 1.), 9.) * edge; float wisps = smoothstep(.45, .9, fbm(vec3(x * .7 - t * 9., vUv.y * 7., t))) * edge;
     vec3 c = color * (edge * .5 + wisps * 1.7 + arcs * 3.) + mix(color * 2., vec3(9.), .75) * core; gl_FragColor = vec4(c, k); }` }));
 const sigilTexture = () => {   // the spell circle: rings, stars and writing, drawn once in high resolution
@@ -44,6 +44,7 @@ class Anime {
   }
   dir(hand, a, b) { const d = V(hand.pts[b].x - hand.pts[a].x, hand.pts[a].y - hand.pts[b].y, 0); return d.lengthSq() ? d.normalize() : UP.clone(); }
   shout(s, x, y, color = '#fff') { const { w, h } = this.env; this.words.push({ s, x: lim(x, 190, w - 190), y: lim(y, 130, h - 60), color, age: 0, a: rand(-.16, .16) }); }
+  prime() { const m = own(new T.Mesh(new T.PlaneGeometry(1, 1), beamMaterial(GOLD))); this.env.scene.add(m); this.spare = m; return () => this.env.scene.remove(m); }
   name(id, label) { this.used.add(id); this.env.hud({ Powers: `${this.used.size}/${POWERS.length}`, Now: label }); }
 
   blast(p, color, power, book = true) {
@@ -105,7 +106,7 @@ class Anime {
 
     for (const q of this.beams) {
       q.age += dt; const hand = hands.find(o => o.id === q.id); if (hand) { q.from.copy(stage.at(hand.palm.x, hand.palm.y, .3)); if (open(hand)) q.dir.lerp(this.dir(hand, 0, 9), 1 - Math.exp(-dt * 7)).normalize(); }
-      const k = Math.min(1, q.age * 11) * Math.min(1, (q.life - q.age) * 4), w = (1.6 + 4.2 * q.power) * (.3 + .7 * k), u = q.m.material.uniforms; q.m.position.copy(q.from); q.m.rotation.z = Math.atan2(q.dir.y, q.dir.x); const L = 24 * Math.min(1, q.age * 6 + .05); q.m.scale.set(L, w, 1); u.long.value = L / 2.2; u.t.value = this.t; u.k.value = k; q.ring.position.copy(q.from); q.ring.scale.setScalar(w * 1.9 * k); stage.shake(.75 * q.power * k); light = q.color; near = 2.4 * k; this.lamp.position.copy(q.from).addScaledVector(q.dir, 3).setZ(3);
+      const k = Math.min(1, q.age * 11) * Math.min(1, (q.life - q.age) * 4), w = (1.6 + 4.2 * q.power) * (.3 + .7 * k), u = q.m.material.uniforms; q.m.position.copy(q.from); q.m.rotation.z = Math.atan2(q.dir.y, q.dir.x); const L = 24 * Math.min(1, q.age * 6 + .05); q.m.scale.set(L, w, 1); u.span.value = L / 2.2; u.t.value = this.t; u.k.value = k; q.ring.position.copy(q.from); q.ring.scale.setScalar(w * 1.9 * k); stage.shake(.75 * q.power * k); light = q.color; near = 2.4 * k; this.lamp.position.copy(q.from).addScaledVector(q.dir, 3).setZ(3);
       for (let i = 0; i < 7; i++) { const d = rand(0, 14), n = V(-q.dir.y, q.dir.x, 0).multiplyScalar(rand(-.5, .5) * w), e = q.from.clone().addScaledVector(q.dir, d).add(n); S.add({ ...e, vx: q.dir.x * 26 + n.x * 3, vy: q.dir.y * 26 + n.y * 3, size: rand(.03, .1), life: .35, color: hdr(q.color, 6) }); } if (Math.random() < .5) this.bolts.bolt(q.from, q.from.clone().addScaledVector(q.dir, 12).add(V(rand(-1, 1), rand(-1, 1), 0).multiplyScalar(w * .4)), hdr(q.color, 2), .16, .06);
       if (q.age >= q.life) env.scene.remove(q.m, q.ring);
     }
