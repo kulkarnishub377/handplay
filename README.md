@@ -353,7 +353,7 @@ flowchart LR
     cam[Webcam] --> cap[Capture thread<br>OpenCV, newest frame only]
     cap --> track[Hand tracking thread<br>MediaPipe, sees every frame]
     cap --> enc[2 encoder threads<br>JPEG]
-    cap --> extra[Face, pose and cut-out models<br>one thread each, only when a game needs them]
+    cap --> extra[Face, pose and cut-out models<br>one thread each, take turns when a game needs several]
     track --> pack[Finishing thread<br>joint angles, gestures, one message per frame]
     enc --> pack
     extra --> pack
@@ -389,6 +389,7 @@ flowchart LR
 | `run.py`, `start.bat` | Start the app |
 | `backend/pipeline.py` | Camera, tracking and encoding workers |
 | `backend/extras.py` | Face, body pose and person cut-out models |
+| `backend/priority.py` | Asks Windows to run the tracking at full speed |
 | `backend/geometry.py` | Joint angles, hand tilt, gesture names, smoothing |
 | `backend/server.py` | Web server and WebSocket |
 | `frontend/js/games/` | One file per game |
@@ -402,7 +403,8 @@ flowchart LR
 
 - **Computer:** any machine that runs Python 3.11 or 3.12 and a browser with WebGL.
 - **Camera:** any webcam. The app asks for up to 1080p by default.
-- **Measured:** on a laptop with Intel Iris Xe graphics, about 60 pictures a second in nine of the games, 53 in Mask Theatre and Air Hockey and 41 in Anime Powers. That test used recorded hand data in a 1440 x 810 window.
+- **Measured:** on a laptop with Intel Iris Xe graphics, 56 to 60 pictures a second in Fruit Slice, Anime Powers, Mask Theatre and Shadow Clones, with about 18 to 24 hand positions a second. That test ran hand tracking and the game together in a 1440 x 810 window, with a moving photo in place of the webcam.
+- **Slow or laggy:** close other busy programs first. Chat apps and updates in the background can take half of a laptop's processor.
 - **Internet:** needed for installing and for the first model download. After that it works offline.
 
 ## Troubleshooting
@@ -436,7 +438,7 @@ Handplay recognises a fist, open hand, four fingers, one finger, two fingers, th
 
 ### Does it need a GPU?
 
-No dedicated graphics card was needed in testing: a laptop with Intel Iris Xe integrated graphics drew between 41 and 61 pictures a second, depending on the game. The browser does need WebGL, so keep hardware acceleration on.
+No dedicated graphics card was needed in testing: a laptop with Intel Iris Xe integrated graphics drew about 60 pictures a second in the games measured. The browser does need WebGL, so keep hardware acceleration on.
 
 ### Does it work without internet?
 
