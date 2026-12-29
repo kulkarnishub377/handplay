@@ -61,7 +61,9 @@ export class HandFeed {
     const mask = buffer.byteLength > 4 + size + head.jpeg && this.needs.includes('person')
       ? await createImageBitmap(new Blob([new Uint8Array(buffer, 4 + size + head.jpeg)], { type: 'image/jpeg' })) : null;
     if (mask) this.cutOut(mask, head.seq);
-    this.face = this.needs.includes('face') && head.face || []; this.pose = this.needs.includes('pose') && head.pose || [];
+    // No value means that this model skipped the frame, so the last result stays.
+    if (head.face && this.needs.includes('face')) this.face = head.face;
+    if (head.pose && this.needs.includes('pose')) this.pose = head.pose;
     this.frame?.close();
     this.frame = picture;
     this.ingest(head);

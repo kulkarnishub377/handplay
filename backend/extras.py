@@ -165,6 +165,7 @@ class Extras:
         self.lock = threading.Lock()
         self.wanted: dict[object, frozenset] = {}
         self.active: frozenset = frozenset()
+        self.turn = 0
 
     def want(self, client: object, names):
         """What one page needs. Unknown names are ignored; None forgets the page."""
@@ -180,8 +181,13 @@ class Extras:
             model.thread.submit(model.load)
 
     def submit(self, frame, t) -> dict[str, Future]:
-        """Call with frames in order."""
-        return {name: self.models[name].submit(frame, t) for name in self.active}
+        """Call with frames in order. If a game needs several models they take turns, one per
+        frame, because all of them on every frame would slow the hands down."""
+        names = sorted(self.active)
+        self.turn += 1
+        if len(names) > 1:
+            names = [names[self.turn % len(names)]]
+        return {name: self.models[name].submit(frame, t) for name in names}
 
     def problem(self) -> str:
         return " ".join(self.models[name].error for name in self.active if self.models[name].error)
