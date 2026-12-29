@@ -13,7 +13,7 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from backend import quiet
+from backend import priority, quiet
 
 # Must be set before OpenCV loads: without it the Windows camera driver can take ~10 s to open.
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
@@ -111,6 +111,7 @@ def main():
 
     if not args.verbose:
         quiet.install()  # before MediaPipe loads
+    priority.raise_priority()
     if not args.demo:
         # The tracking library is the slowest to load, so start on it before anything else.
         threading.Thread(target=preload_tracking, daemon=True).start()
@@ -130,6 +131,7 @@ def main():
     if not args.no_browser:
         threading.Thread(target=open_when_ready, args=(url, port), daemon=True).start()
     uvicorn.run(create_app(args.camera, args.demo, args.resolution), host="127.0.0.1", port=port,
+                ws_per_message_deflate=False,   # the pictures are compressed already
                 log_level="warning", timeout_graceful_shutdown=2)
     # Everything is saved and closed by now. Leaving at once skips MediaPipe's noisy clean-up.
     sys.stdout.flush()
