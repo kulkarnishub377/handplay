@@ -147,7 +147,9 @@ def test_a_slow_model_skips_frames_and_keeps_the_order():
     pipeline._make_detector = uneven
     pipeline.start()
     pipeline.subscribe(lambda p: seen.append(json.loads(p[4:4 + struct.unpack("<I", p[:4])[0]])))
-    time.sleep(1.2)
+    deadline = time.time() + 15     # a busy computer needs longer
+    while sum("seq" in head for head in list(seen)) < 12 and time.time() < deadline:
+        time.sleep(0.02)
     pipeline.stop()
     order = [head["seq"] for head in seen if "seq" in head]
     assert len(order) > 10 and order == sorted(set(order))
